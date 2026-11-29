@@ -473,7 +473,7 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
 
     public var companionDisplayTitle: String {
         if providerKey == "alibaba-token-plan" { return "Alibaba" }
-        if providerKey.contains("copilot") { return "Copilot" }
+        if providerKey == "github-copilot" || providerKey == "copilot" { return "Copilot" }
         return title
     }
 
@@ -1134,13 +1134,12 @@ public final class CompanionQuotaModel: ObservableObject {
     }
 
     static func displayPlatforms(_ items: [CompanionQuotaItem], now: Date) -> [CompanionQuotaItem] {
-        let members = UnifiedSubscriptionPool.participantKeys
+        let members = QuotaWindowVocabulary.subscriptionPoolProviderKeys
         func isPoolWindow(_ window: CompanionWindowItem, for item: CompanionQuotaItem) -> Bool {
-            UnifiedSubscriptionPool.isPoolWindow(QuotaWindow(
-                id: window.id, provider: item.providerKey, providerKey: item.providerKey,
-                label: window.label, quotaUnit: window.quotaUnit, window: window.rawWindowToken,
-                occurredAt: ""
-            ))
+            !window.isSupplementaryVideoQuota && QuotaWindowVocabulary.isSharedSubscriptionWindow(
+                providerKey: item.providerKey, bucketID: allowanceSeries(forWireId: window.id),
+                label: window.label, unit: window.quotaUnit, cadence: window.rawWindowToken
+            )
         }
         func poolWindows(_ item: CompanionQuotaItem) -> [CompanionWindowItem] {
             guard members.contains(item.providerKey) else { return [] }
