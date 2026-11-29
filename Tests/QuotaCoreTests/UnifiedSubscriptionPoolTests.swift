@@ -340,9 +340,24 @@ final class UnifiedSubscriptionPoolTests: XCTestCase {
     func testABillingCycleWindowIsNotAPoolWindowEvenWithoutACurrencyUnit() {
         var billing = makeWindow(providerKey: "cursor", id: "local-mac:cursor:plan", rem: 12)
         billing.label = "Included plan"
-        billing.window = "billing-cycle"
-        XCTAssertFalse(UnifiedSubscriptionPool.isPoolWindow(billing),
-                       "a billing cycle is not the included pool")
+        for spelling in ["billing-cycle", "billing_cycle", "billing cycle", "billingcycle"] {
+            billing.window = spelling
+            XCTAssertFalse(UnifiedSubscriptionPool.isPoolWindow(billing),
+                           "\(spelling) is not the included pool")
+        }
+    }
+
+    func testXAIPlaceholderIsReplacedRatherThanDuplicated() {
+        let donor = makeWindow(providerKey: "grok", id: "local-mac:grok:subscription", rem: 62)
+        let xAI = QuotaWindow(
+            id: "server:xai:unknown", provider: "xAI", providerKey: "xai",
+            providerLabel: "xAI", label: "Subscription", remainingUnknown: true,
+            status: .unknown, occurredAt: iso.string(from: now), source: "xAI")
+        let shared = UnifiedSubscriptionPool.share(windows: [donor, xAI], now: now,
+                                                   targetKeys: ["xai", "grok"])
+        let xAIWindows = shared.filter { $0.canonicalProviderKey == "xai" }
+        XCTAssertEqual(xAIWindows.count, 1)
+        XCTAssertEqual(xAIWindows.first?.remainingPercent, 62)
     }
 
     /// A per-account allowance is a separate quota, and it must never be
