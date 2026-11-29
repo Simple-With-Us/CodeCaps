@@ -41,7 +41,10 @@ public struct CompanionContentView: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        let platforms = model.displayPlatforms
+        let visible = platforms.filter { !model.hiddenPlatformIds.contains($0.id) }
+        let duplicatedTitles = Self.duplicatedDisplayTitles(in: platforms)
+        return NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if let error = model.lastError {
@@ -52,14 +55,14 @@ public struct CompanionContentView: View {
                         errorBanner(stale)
                     }
 
-                    if model.displayPlatforms.isEmpty {
+                    if platforms.isEmpty {
                         emptyState
-                    } else if model.visiblePlatforms.isEmpty {
+                    } else if visible.isEmpty {
                         Button("Choose Platforms") { showingSettings = true }
                             .padding(24)
                     } else {
-                        ForEach(model.visiblePlatforms) { item in
-                            quotaCard(item)
+                        ForEach(visible) { item in
+                            quotaCard(item, showSubtitle: duplicatedTitles.contains(item.companionDisplayTitle))
                         }
                     }
                 }
@@ -74,7 +77,7 @@ public struct CompanionContentView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    fleetStatusToolbarContent
+                    fleetStatusToolbarContent(platformCountLabel(total: platforms.count, visible: visible.count))
                 }
                 #if os(iOS)
                 ToolbarItem(placement: .topBarTrailing) {
@@ -121,7 +124,7 @@ public struct CompanionContentView: View {
                 Alert(title: Text(alert.title), message: Text(alert.body), dismissButton: .default(Text("Done")))
             }
             .sheet(item: $selectedPlatform) { selected in
-                platformDetails(model.displayPlatforms.first { $0.id == selected.id } ?? selected)
+                platformDetails(platforms.first { $0.id == selected.id } ?? selected)
             }
             #if os(iOS)
             .fullScreenCover(isPresented: $showingSettings) {
@@ -166,13 +169,11 @@ public struct CompanionContentView: View {
 
     // MARK: - Fleet status (pinned navigation bar)
 
-    private var platformCountLabel: String {
-        let total = model.displayPlatforms.count
-        let visible = model.visiblePlatforms.count
+    private func platformCountLabel(total: Int, visible: Int) -> String {
         return visible == total ? "\(total) Platforms Monitored" : "\(visible) of \(total) Platforms Shown"
     }
 
-    private var fleetStatusToolbarContent: some View {
+    private func fleetStatusToolbarContent(_ platformCountLabel: String) -> some View {
         HStack(spacing: 8) {
             Image("codecaps-mark")
                 .resizable()
@@ -330,16 +331,16 @@ public struct CompanionContentView: View {
         }
     }
 
-    private var duplicatedDisplayTitles: Set<String> {
-        let grouped = Dictionary(grouping: model.displayPlatforms, by: \.companionDisplayTitle)
+    private static func duplicatedDisplayTitles(in platforms: [CompanionQuotaItem]) -> Set<String> {
+        let grouped = Dictionary(grouping: platforms, by: \.companionDisplayTitle)
         return Set(grouped.filter { $0.value.count > 1 }.keys)
     }
 
-    private func quotaCard(_ item: CompanionQuotaItem) -> some View {
+    private func quotaCard(_ item: CompanionQuotaItem, showSubtitle: Bool) -> some View {
         CompanionQuotaRow(
             item: item,
             isExpanded: expandedIds.contains(item.id),
-            showSubtitle: duplicatedDisplayTitles.contains(item.companionDisplayTitle),
+            showSubtitle: showSubtitle,
             alarmsAll: model.alarmsAll,
             toggleExpanded: { toggleExpanded(item.id) },
             toggleAlarm: { model.toggleProviderAlarm(for: item.id) },
@@ -538,11 +539,13 @@ public struct CompanionContentView: View {
 
     @ViewBuilder
     private var settingsDisplaySections: some View {
+        let platforms = model.displayPlatforms
+        let duplicatedTitles = Self.duplicatedDisplayTitles(in: platforms)
         // Two pools of one provider share a title (Antigravity's Gemini and
         // Third-Party pools), so a row whose title is not unique also shows
         // the subtitle its home card carries (owner, 2026-11-06).
         Section("Show Platforms") {
-            ForEach(model.displayPlatforms) { item in
+            ForEach(platforms) { item in
                 Toggle(isOn: Binding(
                     get: { !model.hiddenPlatformIds.contains(item.id) },
                     set: { model.setPlatformVisible(item.id, visible: $0) }
@@ -550,16 +553,13 @@ public struct CompanionContentView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.companionDisplayTitle)
                         if let subtitle = item.companionDisplaySubtitle,
-                           item.providerKey == "alibaba-token-plan" || model.displayPlatforms.contains(where: {
-                               $0.id != item.id && $0.companionDisplayTitle == item.companionDisplayTitle
-                           }) {
+                           item.providerKey == "alibaba-token-plan" || duplicatedTitles.contains(item.companionDisplayTitle) {
                             Text(subtitle).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
             }
         }
-        let duplicatedTitles = duplicatedDisplayTitles
         Section {
             ForEach(model.items) { item in
                 HStack(spacing: 10) {
