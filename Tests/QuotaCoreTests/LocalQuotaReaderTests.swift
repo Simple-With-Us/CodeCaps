@@ -228,12 +228,12 @@ final class LocalQuotaReaderTests: XCTestCase {
         XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 90)
     }
 
-    func testRejectedFileGrantUsesExistingKeychainLoginWithoutRenewing() async throws {
+    func testRejectedFileGrantUsesMatchingRefreshedKeychainLogin() async throws {
         let home = try makeFixtureHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        try writeJSON(["claudeAiOauth": ["accessToken": "fixture-revoked-file", "expiresAt": 4_102_444_800_000]],
+        try writeJSON(["claudeAiOauth": ["accessToken": "fixture-revoked-file", "accountUuid": "fixture-same-account", "expiresAt": 4_102_444_800_000]],
                       to: home.appendingPathComponent(".claude/.credentials.json"))
-        let keychain = Data(#"{"claudeAiOauth":{"accessToken":"fixture-current-keychain","expiresAt":4102444800000}}"#.utf8)
+        let keychain = Data(#"{"claudeAiOauth":{"accessToken":"fixture-current-keychain","accountUuid":"fixture-same-account","expiresAt":4102444800000}}"#.utf8)
         let reader = LocalQuotaReader(
             homeDirectory: home, now: { self.observedAt },
             fetchJSON: { request in
@@ -246,7 +246,7 @@ final class LocalQuotaReaderTests: XCTestCase {
             },
             runAntigravity: { Data("{}".utf8) },
             readClaudeCredential: { .authorized(keychain) },
-            renewClaudeLogin: { XCTFail("A valid alternate login should not trigger renewal") }
+            renewClaudeLogin: {}, renewalThrottle: ClaudeRenewalThrottle(minimumInterval: 0)
         )
         let result = await reader.read()
         XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 80)
