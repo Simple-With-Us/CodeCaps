@@ -10,85 +10,13 @@ import Foundation
 /// shared across all participant providers so none of them report "stale
 /// reading" or "unavailable" while another source has a fresh reading.
 public enum UnifiedSubscriptionPool {
-    /// The canonical provider keys that participate in this shared pool.
-    public static let participantKeys: Set<String> = ["cursor", "xai", "grok", "grok-bot"]
+    public static let participantKeys = QuotaWindowVocabulary.subscriptionPoolProviderKeys
 
-    /// The window ids that name the shared pool, per participant.
-    ///
-    /// Each entry is the id's last two components:  the segment that names
-    /// the window's family and the token that names the window inside it.
-    /// They are compared in full, so a window that merely mentions a pool
-    /// word, or whose id merely starts with a pool token, is not the pool.
-    ///
-    /// `plan` is the Cursor reader's included pool, `subscription` the Grok
-    /// reader's credits and the fleet's xAI collector's bucket, and `weekly`
-    /// and `gbu-weekly` the two Grok Bot readers' weekly meter.  The `unknown`
-    /// entries are the placeholders a reader writes when it could not read the
-    /// provider:  they carry no number, and the pool fills them in place
-    /// rather than adding a second row beside them.
-    ///
-    /// The xAI provider takes the `grok` segment as well:  the fleet files
-    /// the Grok credits payload under the xAI key, and the id it carries
-    /// names the reader that produced it.
-    ///
-    /// An id that is not listed here is not in the pool.  That is the safe
-    /// direction:  a window that cannot be named confidently stays out rather
-    /// than standing in for the pool reading.
-    private static let canonicalPoolWindowIDs: [String: Set<String>] = [
-        "cursor": ["cursor:plan", "cursor:unknown", "cursor:subscription"],
-        "xai": ["xai:subscription", "grok:subscription"],
-        "grok": ["grok:subscription", "grok:unknown"],
-        "grok-bot": ["grok-bot:weekly", "grok-bot:gbu-weekly", "grok-bot:unknown",
-                    "grok-bot:gbu-unknown", "grok-bot:subscription"],
-    ]
-
-    /// The labels of the windows that sit beside the pool rather than in it.
-    ///
-    /// They are matched in full.  The id is the identity of a window, so a
-    /// label that merely mentions one of these words no longer decides
-    /// anything on its own:  the id decides, and a label that is one of
-    /// these keeps its window out.
-    private static let nonCanonicalPoolLabels: Set<String> = [
-        // The plan metadata window this app writes for a provider it has no
-        // reading for.  It carries no reading at all.
-        "plan details",
-        // The meters that report money rather than the included pool.
-        "billing cycle spend",
-        "api credits",
-        // A per-account allowance, which is a separate quota of its own.
-        "account allowance",
-    ]
-
-    /// The cadence tokens of the windows that sit beside the pool.
-    ///
-    /// Cursor's plan spend meter reports the billing cycle and shares the
-    /// pool's own window id, so the cadence is what tells the two apart.
-    private static let nonCanonicalCadenceTokens: Set<String> = ["billing-cycle"]
-
-    /// The quota units that mean money rather than the included pool.
-    private static let currencyUnits: Set<String> = ["$", "usd", "us$"]
-
-    /// Whether a window belongs to this shared subscription pool.
     public static func isPoolWindow(_ window: QuotaWindow) -> Bool {
-        let key = window.canonicalProviderKey
-        guard participantKeys.contains(key) else { return false }
-        if window.isSupplementaryVideoQuota { return false }
-        // A financial spend meter is not the included pool.
-        if currencyUnits.contains(normalizedToken(window.quotaUnit)) { return false }
-        // A billing cycle is not the included pool either.
-        if nonCanonicalCadenceTokens.contains(normalizedToken(window.window)) { return false }
-        // The id names the window: its last two components must be exactly
-        // one of the canonical ids, matched in full.  Comparing in full is the
-        // point: a substring test let a window that merely mentioned "api"
-        // or "account" decide, and let an id that merely started with a pool
-        // word join the pool by accident.
-        guard let identity = poolIdentity(of: window.id),
-              canonicalPoolWindowIDs[key]?.contains(identity) == true
-        else { return false }
-        // A label this codebase mints for a window beside the pool keeps it
-        // out, even when its id names the pool.
-        guard !nonCanonicalPoolLabels.contains(normalizedToken(window.label)) else { return false }
-        return true
+        !window.isSupplementaryVideoQuota && QuotaWindowVocabulary.isSharedSubscriptionWindow(
+            providerKey: window.canonicalProviderKey, bucketID: bucketId(of: window.id),
+            label: window.label, unit: window.quotaUnit, cadence: window.window
+        )
     }
 
     /// Finds the freshest, most authoritative reading among candidate windows.
@@ -331,18 +259,6 @@ public enum UnifiedSubscriptionPool {
 
     // MARK: - Canonical matching
 
-    /// The provider and the token a window id names.
-    ///
-    /// An id carries an optional source prefix (`local-mac:grok:subscription`,
-    /// `shared-pool:<origin>:grok:subscription`), so the last two components
-    /// are the identity, exactly as `QuotaResponse.dedupedGrokSubscription`
-    /// reads them.
-    private static func poolIdentity(of id: String) -> String? {
-        let parts = bucketId(of: id).split(separator: ":")
-        guard parts.count >= 2 else { return nil }
-        return "\(parts[parts.count - 2]):\(parts[parts.count - 1])"
-    }
-
     /// The bucket a window id names, without the producer scope the fleet
     /// wraps it in.
     ///
@@ -367,10 +283,4 @@ public enum UnifiedSubscriptionPool {
         return last
     }
 
-    /// A comparable form of a label, unit or token: trimmed and lowercased,
-    /// so the canonical sets are compared against the value the reader wrote
-    /// rather than against its spacing.
-    private static func normalizedToken(_ value: String?) -> String {
-        (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
 }
