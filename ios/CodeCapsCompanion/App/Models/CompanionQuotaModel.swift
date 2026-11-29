@@ -471,6 +471,16 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
     /// drawing nothing or reviving a figure whose window is over.
     public let deadCopyObservedAt: Date?
 
+    public var companionDisplayTitle: String {
+        if providerKey == "alibaba-token-plan" { return "Alibaba" }
+        if providerKey.contains("copilot") { return "Copilot" }
+        return title
+    }
+
+    public var companionDisplaySubtitle: String? {
+        providerKey == "alibaba-token-plan" ? "Token Plan" : subtitle
+    }
+
     public var providerDetailRows: [CompanionProviderDetailRow] {
         var rows: [CompanionProviderDetailRow] = []
         if let meta = planMetadata {
@@ -1076,7 +1086,122 @@ public final class CompanionQuotaModel: ObservableObject {
         UserDefaults(suiteName: Self.appGroupId) ?? UserDefaults.standard
     }
 
+    public struct HistoryPoint: Codable, Identifiable {
+        public let date: Date
+        public let remaining: Double
+        public let resetAt: Date?
+        public let window: String
+        public var id: String { "\(window):\(date.timeIntervalSinceReferenceDate)" }
+    }
+
     @Published public var items: [CompanionQuotaItem] = []
+    @Published public private(set) var hiddenPlatformIds: Set<String> = []
+    @Published public private(set) var usageHistory: [String: [HistoryPoint]] = [:]
+
+    public func setPlatformVisible(_ id: String, visible: Bool) {
+        if visible { hiddenPlatformIds.remove(id) } else { hiddenPlatformIds.insert(id) }
+        sharedDefaults.set(hiddenPlatformIds.sorted(), forKey: "companionHiddenPlatforms")
+    }
+
+    public var displayPlatforms: [CompanionQuotaItem] {
+        Self.displayPlatforms(items, now: Date())
+    }
+
+    public var visiblePlatforms: [CompanionQuotaItem] {
+        displayPlatforms.filter { !hiddenPlatformIds.contains($0.id) }
+    }
+
+    static func displayPlatforms(_ items: [CompanionQuotaItem], now: Date) -> [CompanionQuotaItem] {
+        let members = UnifiedSubscriptionPool.participantKeys
+        func isPoolWindow(_ window: CompanionWindowItem, for item: CompanionQuotaItem) -> Bool {
+            UnifiedSubscriptionPool.isPoolWindow(QuotaWindow(
+                id: window.id, provider: item.providerKey, providerKey: item.providerKey,
+                label: window.label, quotaUnit: window.quotaUnit, window: window.rawWindowToken,
+                occurredAt: ""
+            ))
+        }
+        func poolWindows(_ item: CompanionQuotaItem) -> [CompanionWindowItem] {
+            guard members.contains(item.providerKey) else { return [] }
+            return (item.windows + item.duplicateWindows).filter { window in
+                guard !window.isMasked, window.remainingPercent?.isFinite == true,
+                      window.isFresh(now: now), let seen = window.reportedAt, seen <= now else { return false }
+                return isPoolWindow(window, for: item)
+            }
+        }
+        let candidates = items.flatMap { item in poolWindows(item).map { (item: item, window: $0) } }
+        guard let donor = candidates.max(by: {
+            ($0.window.reportedAt ?? .distantPast) < ($1.window.reportedAt ?? .distantPast)
+        }) else { return items }
+        let missing = members.sorted().filter { key in !items.contains { $0.providerKey == key } }
+        let placeholders = missing.map { key in
+            CompanionQuotaItem(id: key, providerKey: key, title: WidgetPlatformDisplay.title(canonicalKey: key),
+                               subtitle: nil, remainingPercent: nil, resetAt: nil,
+                               isExhausted: false, isAlarmEnabled: false)
+        }
+        return (items + placeholders).map { item in
+            guard members.contains(item.providerKey), poolWindows(item).isEmpty else { return item }
+            let w = donor.window
+            let borrowed = CompanionWindowItem(
+                id: "companion-fallback:\(item.id)", label: "Shared xAI allowance",
+                cadence: "7d", remainingPercent: w.remainingPercent, resetAt: w.resetAt,
+                source: donor.item.companionDisplayTitle, isExhausted: w.isExhausted,
+                reportedAt: w.reportedAt, rawWindowToken: "7d"
+            )
+            // Display-only: no synthetic observations, alarms, or plan identity.
+            return CompanionQuotaItem(id: item.id, providerKey: item.providerKey, title: item.title,
+                subtitle: item.subtitle, remainingPercent: item.remainingPercent, resetAt: item.resetAt,
+                isExhausted: item.isExhausted, isAlarmEnabled: item.isAlarmEnabled,
+                windows: [borrowed] + item.windows.filter { !isPoolWindow($0, for: item) },
+                duplicateWindows: item.duplicateWindows.filter { !isPoolWindow($0, for: item) },
+                iconHint: item.iconHint, defaultWindowLabel: item.defaultWindowLabel,
+                planMetadata: item.planMetadata, deadCopyObservedAt: item.deadCopyObservedAt)
+        }
+    }
+
+    private func recordHistory(from items: [CompanionQuotaItem], now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-30 * 86_400)
+        var next = usageHistory.mapValues { $0.filter { $0.date >= cutoff } }.filter { !$0.value.isEmpty }
+        for item in items {
+            var points = next[item.id] ?? []
+            for window in item.cardWindows(scope: .allSources, now: now) {
+                guard !window.isMasked, let percent = window.remainingPercent, percent.isFinite,
+                      let date = window.reportedAt, date >= cutoff, date <= now else { continue }
+                let name = window.caption
+                if let previous = points.last(where: { $0.window == name }) {
+                    guard date > previous.date else { continue }
+                    if percent == previous.remaining, window.resetAt == previous.resetAt,
+                       date.timeIntervalSince(previous.date) < 900 { continue }
+                }
+                points.append(.init(date: date, remaining: min(100, max(0, percent)), resetAt: window.resetAt, window: name))
+            }
+            if !points.isEmpty { next[item.id] = Array(points.sorted { $0.date < $1.date }.suffix(512)) }
+        }
+        if next.count > 48 {
+            let keep = next.keys.sorted {
+                (next[$0]?.last?.date ?? .distantPast) > (next[$1]?.last?.date ?? .distantPast)
+            }.prefix(48)
+            let retained = Set(keep)
+            next = next.filter { retained.contains($0.key) }
+        }
+        usageHistory = next
+        if let data = try? JSONEncoder().encode(next), data != sharedDefaults.data(forKey: "companionUsageHistoryV1") {
+            sharedDefaults.set(data, forKey: "companionUsageHistoryV1")
+        }
+    }
+
+    public static func unexpectedResets(in points: [HistoryPoint]) -> [HistoryPoint] {
+        Dictionary(grouping: points, by: \.window).values.flatMap { series in
+            let ordered = series.sorted { $0.date < $1.date }
+            return zip(ordered, ordered.dropFirst()).compactMap { pair -> HistoryPoint? in
+                let (before, after) = pair
+                guard let expected = before.resetAt, let replacement = after.resetAt,
+                      expected.timeIntervalSince(after.date) >= 600,
+                      replacement.timeIntervalSince(expected) >= 600,
+                      after.remaining - before.remaining >= 5 else { return nil }
+                return after
+            }
+        }.sorted { $0.date > $1.date }
+    }
     @Published public var sourceScope: CompanionSourceScope = .allSources
     @Published public var isRefreshing: Bool = false
     @Published public var lastUpdated: Date?
@@ -1350,6 +1475,11 @@ public final class CompanionQuotaModel: ObservableObject {
         UNUserNotificationCenter.current().delegate = CompanionNotificationDelegate.shared
 
         Task { await refreshNotificationAuthorization() }
+        hiddenPlatformIds = Set(defaults.stringArray(forKey: "companionHiddenPlatforms") ?? [])
+        if let data = defaults.data(forKey: "companionUsageHistoryV1"),
+           let saved = try? JSONDecoder().decode([String: [HistoryPoint]].self, from: data) {
+            usageHistory = saved
+        }
         loadLocalFallback()
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-previewAlertOptions") {
@@ -2158,6 +2288,7 @@ public final class CompanionQuotaModel: ObservableObject {
 
         let sortedItems = sortPlatforms(newItems)
         self.items = sortedItems
+        recordHistory(from: sortedItems)
         synchronizeRemoteAlertChoices()
         retryPendingAlerts()
         raisePendingAlerts(envelope.alerts ?? [])
