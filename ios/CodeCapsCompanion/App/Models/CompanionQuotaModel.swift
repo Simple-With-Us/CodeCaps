@@ -1091,7 +1091,29 @@ public final class CompanionQuotaModel: ObservableObject {
         public let remaining: Double
         public let resetAt: Date?
         public let window: String
-        public var id: String { "\(window):\(date.timeIntervalSinceReferenceDate)" }
+        let allowance: String?
+        let feed: String?
+        private var dateKey: String { String(date.timeIntervalSinceReferenceDate) }
+
+        // Unknown-source observations (including previously saved history)
+        // are plotted as points, never joined or classified as resets.
+        var verifiedSeries: String? {
+            guard let allowance, let feed else { return nil }
+            return "\(allowance.utf8.count):\(allowance)\(feed)"
+        }
+        var chartSeries: String { verifiedSeries ?? "isolated:\(id)" }
+        public var id: String { "\(verifiedSeries ?? allowance ?? window):\(dateKey)" }
+        var legendLabel: String { window }
+
+        init(date: Date, remaining: Double, resetAt: Date?, window: String,
+             allowance: String? = nil, feed: String? = nil) {
+            self.date = date
+            self.remaining = remaining
+            self.resetAt = resetAt
+            self.window = window
+            self.allowance = allowance
+            self.feed = feed
+        }
     }
 
     @Published public var items: [CompanionQuotaItem] = []
@@ -1162,19 +1184,8 @@ public final class CompanionQuotaModel: ObservableObject {
         let cutoff = now.addingTimeInterval(-30 * 86_400)
         var next = usageHistory.mapValues { $0.filter { $0.date >= cutoff } }.filter { !$0.value.isEmpty }
         for item in items {
-            var points = next[item.id] ?? []
-            for window in item.cardWindows(scope: .allSources, now: now) {
-                guard !window.isMasked, let percent = window.remainingPercent, percent.isFinite,
-                      let date = window.reportedAt, date >= cutoff, date <= now else { continue }
-                let name = window.caption
-                if let previous = points.last(where: { $0.window == name }) {
-                    guard date > previous.date else { continue }
-                    if percent == previous.remaining, window.resetAt == previous.resetAt,
-                       date.timeIntervalSince(previous.date) < 900 { continue }
-                }
-                points.append(.init(date: date, remaining: min(100, max(0, percent)), resetAt: window.resetAt, window: name))
-            }
-            if !points.isEmpty { next[item.id] = Array(points.sorted { $0.date < $1.date }.suffix(512)) }
+            let points = Self.appendingHistory(for: item, to: next[item.id] ?? [], now: now)
+            if !points.isEmpty { next[item.id] = points }
         }
         if next.count > 48 {
             let keep = next.keys.sorted {
@@ -1189,8 +1200,46 @@ public final class CompanionQuotaModel: ObservableObject {
         }
     }
 
+    static func appendingHistory(for item: CompanionQuotaItem, to old: [HistoryPoint], now: Date) -> [HistoryPoint] {
+        let cutoff = now.addingTimeInterval(-30 * 86_400)
+        var points = old.filter { $0.date >= cutoff }
+        var existing = Set(points.map(\.id))
+        var latest = Dictionary(grouping: points.filter { $0.verifiedSeries != nil }, by: \.chartSeries)
+            .compactMapValues { $0.max { $0.date < $1.date } }
+        // Take actual observations rather than whichever source won the card.
+        // Submodel limits are readings in their own right, not card fillers.
+        let incoming = (item.windows + item.duplicateWindows).sorted {
+            ($0.reportedAt ?? .distantPast) < ($1.reportedAt ?? .distantPast)
+        }
+        for window in incoming {
+            guard !window.isMasked, !window.isSupplementaryVideoQuota,
+                  !window.id.hasPrefix("companion-fallback:"), !window.id.hasPrefix("shared-pool:"),
+                  !QuotaCapRule.isMoneyMeter(cadenceToken: window.rawWindowToken,
+                                            quotaUnit: window.quotaUnit, label: window.label),
+                  let percent = window.remainingPercent, percent.isFinite,
+                  let date = window.reportedAt, date >= cutoff, date <= now else { continue }
+            let feed = window.producerInstanceId.flatMap(UUID.init(uuidString:)).map {
+                // Keep distinct collector routes on the same machine apart.
+                let route = window.via ?? window.source ?? ""
+                return "\($0.uuidString.lowercased()):\(route):\(window.id)"
+            }
+            let point = HistoryPoint(date: date, remaining: min(100, max(0, percent)), resetAt: window.resetAt,
+                                     window: window.subModelName ?? window.label,
+                                     allowance: window.normalizedWindowKey, feed: feed)
+            if let series = point.verifiedSeries, let previous = latest[series] {
+                guard date > previous.date else { continue }
+                if point.remaining == previous.remaining, point.resetAt == previous.resetAt,
+                   date.timeIntervalSince(previous.date) < 900 { continue }
+            }
+            guard existing.insert(point.id).inserted else { continue }
+            if let series = point.verifiedSeries { latest[series] = point }
+            points.append(point)
+        }
+        return Array(points.sorted { $0.date < $1.date }.suffix(512))
+    }
+
     public static func unexpectedResets(in points: [HistoryPoint]) -> [HistoryPoint] {
-        Dictionary(grouping: points, by: \.window).values.flatMap { series in
+        Dictionary(grouping: points.filter { $0.verifiedSeries != nil }, by: \.chartSeries).values.flatMap { series in
             let ordered = series.sorted { $0.date < $1.date }
             return zip(ordered, ordered.dropFirst()).compactMap { pair -> HistoryPoint? in
                 let (before, after) = pair
