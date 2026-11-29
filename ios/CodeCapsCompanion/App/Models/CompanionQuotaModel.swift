@@ -471,6 +471,16 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
     /// drawing nothing or reviving a figure whose window is over.
     public let deadCopyObservedAt: Date?
 
+    public var companionDisplayTitle: String {
+        if providerKey == "alibaba-token-plan" { return "Alibaba" }
+        if providerKey == "github-copilot" || providerKey == "copilot" { return "Copilot" }
+        return title
+    }
+
+    public var companionDisplaySubtitle: String? {
+        providerKey == "alibaba-token-plan" ? "Token Plan" : subtitle
+    }
+
     public var providerDetailRows: [CompanionProviderDetailRow] {
         var rows: [CompanionProviderDetailRow] = []
         if let meta = planMetadata {
@@ -1076,7 +1086,170 @@ public final class CompanionQuotaModel: ObservableObject {
         UserDefaults(suiteName: Self.appGroupId) ?? UserDefaults.standard
     }
 
+    public struct HistoryPoint: Codable, Identifiable {
+        public let date: Date
+        public let remaining: Double
+        public let resetAt: Date?
+        public let window: String
+        let allowance: String?
+        let feed: String?
+        private var dateKey: String { String(date.timeIntervalSinceReferenceDate) }
+
+        // Unknown-source observations (including previously saved history)
+        // are plotted as points, never joined or classified as resets.
+        var verifiedSeries: String? {
+            guard let allowance, let feed else { return nil }
+            return "\(allowance.utf8.count):\(allowance)\(feed)"
+        }
+        var chartSeries: String { verifiedSeries ?? "isolated:\(id)" }
+        public var id: String { "\(verifiedSeries ?? allowance ?? window):\(dateKey)" }
+        var legendLabel: String { window }
+
+        init(date: Date, remaining: Double, resetAt: Date?, window: String,
+             allowance: String? = nil, feed: String? = nil) {
+            self.date = date
+            self.remaining = remaining
+            self.resetAt = resetAt
+            self.window = window
+            self.allowance = allowance
+            self.feed = feed
+        }
+    }
+
     @Published public var items: [CompanionQuotaItem] = []
+    @Published public private(set) var hiddenPlatformIds: Set<String> = []
+    @Published public private(set) var usageHistory: [String: [HistoryPoint]] = [:]
+
+    public func setPlatformVisible(_ id: String, visible: Bool) {
+        if visible { hiddenPlatformIds.remove(id) } else { hiddenPlatformIds.insert(id) }
+        sharedDefaults.set(hiddenPlatformIds.sorted(), forKey: "companionHiddenPlatforms")
+    }
+
+    public var displayPlatforms: [CompanionQuotaItem] {
+        Self.displayPlatforms(items, now: Date())
+    }
+
+    public var visiblePlatforms: [CompanionQuotaItem] {
+        displayPlatforms.filter { !hiddenPlatformIds.contains($0.id) }
+    }
+
+    static func displayPlatforms(_ items: [CompanionQuotaItem], now: Date) -> [CompanionQuotaItem] {
+        let members = QuotaWindowVocabulary.subscriptionPoolProviderKeys
+        func isPoolWindow(_ window: CompanionWindowItem, for item: CompanionQuotaItem) -> Bool {
+            !window.isSupplementaryVideoQuota && QuotaWindowVocabulary.isSharedSubscriptionWindow(
+                providerKey: item.providerKey, bucketID: allowanceSeries(forWireId: window.id),
+                label: window.label, unit: window.quotaUnit, cadence: window.rawWindowToken
+            )
+        }
+        func poolWindows(_ item: CompanionQuotaItem) -> [CompanionWindowItem] {
+            guard members.contains(item.providerKey) else { return [] }
+            return (item.windows + item.duplicateWindows).filter { window in
+                guard !window.isMasked, window.remainingPercent?.isFinite == true,
+                      window.isFresh(now: now), let seen = window.reportedAt, seen <= now else { return false }
+                return isPoolWindow(window, for: item)
+            }
+        }
+        let candidates = items.flatMap { item in poolWindows(item).map { (item: item, window: $0) } }
+        guard let donor = candidates.max(by: {
+            ($0.window.reportedAt ?? .distantPast) < ($1.window.reportedAt ?? .distantPast)
+        }) else { return items }
+        let missing = members.sorted().filter { key in !items.contains { $0.providerKey == key } }
+        let placeholders = missing.map { key in
+            CompanionQuotaItem(id: key, providerKey: key, title: WidgetPlatformDisplay.title(canonicalKey: key),
+                               subtitle: nil, remainingPercent: nil, resetAt: nil,
+                               isExhausted: false, isAlarmEnabled: false)
+        }
+        return (items + placeholders).map { item in
+            guard members.contains(item.providerKey), poolWindows(item).isEmpty else { return item }
+            let w = donor.window
+            let borrowed = CompanionWindowItem(
+                id: "companion-fallback:\(item.id)", label: "Shared xAI allowance",
+                cadence: "7d", remainingPercent: w.remainingPercent, resetAt: w.resetAt,
+                source: donor.item.companionDisplayTitle, isExhausted: w.isExhausted,
+                reportedAt: w.reportedAt, rawWindowToken: "7d"
+            )
+            // Display-only: no synthetic observations, alarms, or plan identity.
+            return CompanionQuotaItem(id: item.id, providerKey: item.providerKey, title: item.title,
+                subtitle: item.subtitle, remainingPercent: item.remainingPercent, resetAt: item.resetAt,
+                isExhausted: item.isExhausted, isAlarmEnabled: item.isAlarmEnabled,
+                windows: [borrowed] + item.windows.filter { !isPoolWindow($0, for: item) },
+                duplicateWindows: item.duplicateWindows.filter { !isPoolWindow($0, for: item) },
+                iconHint: item.iconHint, defaultWindowLabel: item.defaultWindowLabel,
+                planMetadata: item.planMetadata, deadCopyObservedAt: item.deadCopyObservedAt)
+        }
+    }
+
+    private func recordHistory(from items: [CompanionQuotaItem], now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-30 * 86_400)
+        var next = usageHistory.mapValues { $0.filter { $0.date >= cutoff } }.filter { !$0.value.isEmpty }
+        for item in items {
+            let points = Self.appendingHistory(for: item, to: next[item.id] ?? [], now: now)
+            if !points.isEmpty { next[item.id] = points }
+        }
+        if next.count > 48 {
+            let keep = next.keys.sorted {
+                (next[$0]?.last?.date ?? .distantPast) > (next[$1]?.last?.date ?? .distantPast)
+            }.prefix(48)
+            let retained = Set(keep)
+            next = next.filter { retained.contains($0.key) }
+        }
+        usageHistory = next
+        if let data = try? JSONEncoder().encode(next), data != sharedDefaults.data(forKey: "companionUsageHistoryV1") {
+            sharedDefaults.set(data, forKey: "companionUsageHistoryV1")
+        }
+    }
+
+    static func appendingHistory(for item: CompanionQuotaItem, to old: [HistoryPoint], now: Date) -> [HistoryPoint] {
+        let cutoff = now.addingTimeInterval(-30 * 86_400)
+        var points = old.filter { $0.date >= cutoff }
+        var existing = Set(points.map(\.id))
+        var latest = Dictionary(grouping: points.filter { $0.verifiedSeries != nil }, by: \.chartSeries)
+            .compactMapValues { $0.max { $0.date < $1.date } }
+        // Take actual observations rather than whichever source won the card.
+        // Submodel limits are readings in their own right, not card fillers.
+        let incoming = (item.windows + item.duplicateWindows).sorted {
+            ($0.reportedAt ?? .distantPast) < ($1.reportedAt ?? .distantPast)
+        }
+        for window in incoming {
+            guard !window.isMasked, !window.isSupplementaryVideoQuota,
+                  !window.id.hasPrefix("companion-fallback:"), !window.id.hasPrefix("shared-pool:"),
+                  !QuotaCapRule.isMoneyMeter(cadenceToken: window.rawWindowToken,
+                                            quotaUnit: window.quotaUnit, label: window.label),
+                  let percent = window.remainingPercent, percent.isFinite,
+                  let date = window.reportedAt, date >= cutoff, date <= now else { continue }
+            let feed = window.producerInstanceId.flatMap(UUID.init(uuidString:)).map {
+                // Keep distinct collector routes on the same machine apart.
+                let route = window.via ?? window.source ?? ""
+                return "\($0.uuidString.lowercased()):\(route):\(window.id)"
+            }
+            let point = HistoryPoint(date: date, remaining: min(100, max(0, percent)), resetAt: window.resetAt,
+                                     window: window.subModelName ?? window.label,
+                                     allowance: window.normalizedWindowKey, feed: feed)
+            if let series = point.verifiedSeries, let previous = latest[series] {
+                guard date > previous.date else { continue }
+                if point.remaining == previous.remaining, point.resetAt == previous.resetAt,
+                   date.timeIntervalSince(previous.date) < 900 { continue }
+            }
+            guard existing.insert(point.id).inserted else { continue }
+            if let series = point.verifiedSeries { latest[series] = point }
+            points.append(point)
+        }
+        return Array(points.sorted { $0.date < $1.date }.suffix(512))
+    }
+
+    public static func unexpectedResets(in points: [HistoryPoint]) -> [HistoryPoint] {
+        Dictionary(grouping: points.filter { $0.verifiedSeries != nil }, by: \.chartSeries).values.flatMap { series in
+            let ordered = series.sorted { $0.date < $1.date }
+            return zip(ordered, ordered.dropFirst()).compactMap { pair -> HistoryPoint? in
+                let (before, after) = pair
+                guard let expected = before.resetAt, let replacement = after.resetAt,
+                      expected.timeIntervalSince(after.date) >= 600,
+                      replacement.timeIntervalSince(expected) >= 600,
+                      after.remaining - before.remaining >= 5 else { return nil }
+                return after
+            }
+        }.sorted { $0.date > $1.date }
+    }
     @Published public var sourceScope: CompanionSourceScope = .allSources
     @Published public var isRefreshing: Bool = false
     @Published public var lastUpdated: Date?
@@ -1350,6 +1523,11 @@ public final class CompanionQuotaModel: ObservableObject {
         UNUserNotificationCenter.current().delegate = CompanionNotificationDelegate.shared
 
         Task { await refreshNotificationAuthorization() }
+        hiddenPlatformIds = Set(defaults.stringArray(forKey: "companionHiddenPlatforms") ?? [])
+        if let data = defaults.data(forKey: "companionUsageHistoryV1"),
+           let saved = try? JSONDecoder().decode([String: [HistoryPoint]].self, from: data) {
+            usageHistory = saved
+        }
         loadLocalFallback()
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-previewAlertOptions") {
@@ -2158,6 +2336,7 @@ public final class CompanionQuotaModel: ObservableObject {
 
         let sortedItems = sortPlatforms(newItems)
         self.items = sortedItems
+        recordHistory(from: sortedItems)
         synchronizeRemoteAlertChoices()
         retryPendingAlerts()
         raisePendingAlerts(envelope.alerts ?? [])

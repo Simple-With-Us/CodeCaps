@@ -228,6 +228,44 @@ final class LocalQuotaReaderTests: XCTestCase {
         XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 90)
     }
 
+    func testRejectedFileGrantUsesMatchingRefreshedKeychainLogin() async throws {
+        try await checkMatchingKeychainAfterFileRejection(throttled: false)
+    }
+
+    func testRejectedFileGrantUsesMatchingKeychainWhileRenewalIsThrottled() async throws {
+        try await checkMatchingKeychainAfterFileRejection(throttled: true)
+    }
+
+    private func checkMatchingKeychainAfterFileRejection(throttled: Bool) async throws {
+        let throttle = ClaudeRenewalThrottle(minimumInterval: 900)
+        if throttled {
+            let started = await throttle.perform(now: observedAt, action: {})
+            XCTAssertTrue(started)
+        }
+        let home = try makeFixtureHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeJSON(["claudeAiOauth": ["accessToken": "fixture-revoked-file", "accountUuid": "fixture-same-account", "expiresAt": 4_102_444_800_000]],
+                      to: home.appendingPathComponent(".claude/.credentials.json"))
+        let keychain = Data(#"{"claudeAiOauth":{"accessToken":"fixture-current-keychain","accountUuid":"fixture-same-account","expiresAt":4102444800000}}"#.utf8)
+        let reader = LocalQuotaReader(
+            homeDirectory: home, now: { self.observedAt },
+            fetchJSON: { request in
+                if request.url?.path.hasSuffix("/profile") == true { return Self.httpResponse("{}") }
+                switch request.value(forHTTPHeaderField: "Authorization").map({ String($0.dropFirst(7)) }) {
+                case "fixture-revoked-file": return Self.httpResponse("{}", status: 401)
+                case "fixture-current-keychain": return Self.httpResponse(#"{"five_hour":{"utilization":20}}"#)
+                default: XCTFail("Unexpected quota credential selection"); return Self.httpResponse("{}", status: 401)
+                }
+            },
+            runAntigravity: { Data("{}".utf8) },
+            readClaudeCredential: { .authorized(keychain) },
+            renewClaudeLogin: { if throttled { XCTFail("Renewal should stay throttled") } }, renewalThrottle: throttle
+        )
+        let result = await reader.read()
+        XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 80)
+        XCTAssertNil(result.issues["anthropic"])
+    }
+
     func testClaudeFileTokenUsageRejectionDoesNotSaySignInAgain() async throws {
         let home = try makeFixtureHome()
         defer { try? FileManager.default.removeItem(at: home) }

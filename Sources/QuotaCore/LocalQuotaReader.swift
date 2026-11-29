@@ -36,7 +36,13 @@ public struct LocalQuotaReader: Sendable {
     private let fetchJSON: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
     private let runAntigravity: @Sendable () async throws -> Data
     private let readClaudeCredential: @Sendable () async -> ClaudeCredentialAccess
-    private let renewClaudeLogin: @Sendable () async -> Void
+    private let renewClaudeLogin: @Sendable (ClaudeCredentialRenewer.RotationObserver?) async -> Void
+
+    // This receipt belongs only to the task that performed the direct renewal.
+    private actor VerifiedKeychainRotation {
+        private(set) var accessToken: String?
+        func record(_ token: String) { accessToken = token }
+    }
     private let renewalThrottle: ClaudeRenewalThrottle
     private let antigravityCoordinator: AntigravityRunCoordinator
     private let claudeKeychainTimeout: TimeInterval
@@ -72,10 +78,10 @@ public struct LocalQuotaReader: Sendable {
         else if self.homeDirectory == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL {
             self.readClaudeCredential = { await ClaudeCredentialSource.access() }
         } else { self.readClaudeCredential = { .missing } }
-        if let renewClaudeLogin { self.renewClaudeLogin = renewClaudeLogin }
+        if let renewClaudeLogin { self.renewClaudeLogin = { _ in await renewClaudeLogin() } }
         else if self.homeDirectory == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL {
             self.renewClaudeLogin = Self.makeClaudeRenewer(homeDirectory: self.homeDirectory)
-        } else { self.renewClaudeLogin = {} }
+        } else { self.renewClaudeLogin = { _ in } }
         self.renewalThrottle = renewalThrottle
         // An injected runner belongs to an offline test, which must never see
         // process-wide state; production shares one coordinator so concurrent
@@ -154,7 +160,7 @@ public struct LocalQuotaReader: Sendable {
             // The existing throttle bounds repeated attempts and shares a run.
             try Task.checkCancellation()
             if candidate == nil,
-               await renewalThrottle.perform(now: now(), action: renewClaudeLogin) {
+               await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) }) {
                 ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
                 file = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
                 access = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
@@ -171,6 +177,9 @@ public struct LocalQuotaReader: Sendable {
                                 needsConsent: state.needsConsent)
         }
 
+        // Capture the selected store before the rejected file token can expire.
+        let selectedFromFile = firstString(ClaudeOAuthParser.validOAuth(in: file, now: now()) ?? [:],
+                                           ["accessToken", "access_token"]) == token
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -188,37 +197,67 @@ public struct LocalQuotaReader: Sendable {
             var recoveryFile = file
             var recoveryAccess = access
             try Task.checkCancellation()
-            let renewed = await renewalThrottle.perform(now: now(), action: renewClaudeLogin)
-            if renewed {
-                ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
-                recoveryFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
-                recoveryAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
-                if let refreshedOAuth = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now())
-                    ?? ClaudeOAuthParser.validOAuth(in: credentialRoot(recoveryAccess), now: now()),
-                   let refreshedToken = firstString(refreshedOAuth, ["accessToken", "access_token"]) {
-                    var retryRequest = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
-                    retryRequest.httpMethod = "GET"
-                    retryRequest.setValue("Bearer \(refreshedToken)", forHTTPHeaderField: "Authorization")
-                    retryRequest.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-                    if let retryPayload = try? await requestJSON(retryRequest) {
-                        let retryDetails = await claudeUsageDetails(payload: retryPayload, usageRequest: retryRequest)
-                        let retryWindows = parseClaude(retryPayload, planType: claudePlanName(refreshedOAuth), observedAt: now()).map { value in
-                            var value = value
-                            value.usageDetails = retryDetails
-                            return value
-                        }
-                        if !retryWindows.isEmpty {
-                            return ProviderRead(provider: provider, windows: retryWindows, issue: nil)
-                        }
+            let fileGrant = selectedFromFile ? firstString(oauth, ["refreshToken", "refresh_token"]) : nil
+            let rotation = VerifiedKeychainRotation()
+            let renewed = await renewalThrottle.perform(now: now(), action: {
+                await renewClaudeLogin { store, previousGrant, data in
+                    guard case .keychain = store, let fileGrant, previousGrant == fileGrant,
+                          let root = ClaudeOAuthParser.parse(data),
+                          let verified = ClaudeOAuthParser.validOAuth(in: root, now: now()),
+                          let accessToken = verified["accessToken"] as? String ?? verified["access_token"] as? String
+                    else { return }
+                    await rotation.record(accessToken)
+                }
+            })
+            if renewed { ClaudeCredentialSource.invalidateRememberedCredentialFreshness() }
+            // The throttle limits renewal, not use of an already available
+            // credential for the same account. Reread the stores only once.
+            recoveryFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
+            recoveryAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) {
+                await readClaudeCredential()
+            }
+            let updatedFile = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()).flatMap {
+                firstString($0, ["accessToken", "access_token"]) == token ? nil : $0
+            }
+            let verifiedKeychainToken = await rotation.accessToken
+            let updatedKeychain = ClaudeOAuthParser.validOAuth(in: credentialRoot(recoveryAccess), now: now()).flatMap {
+                candidate -> [String: Any]? in
+                guard firstString(candidate, ["accessToken", "access_token"]) != token else { return nil }
+                guard selectedFromFile else { return candidate }
+                // When the rejected login came from a file, do not silently
+                // switch to a different user's Keychain quota. An explicit
+                // account identity (or the same stored refresh grant) must match.
+                let accountKeys = ["accountUuid", "accountUUID", "account_uuid", "accountId", "account_id"]
+                if let account = firstString(oauth, accountKeys),
+                   let alternateAccount = firstString(candidate, accountKeys) {
+                    return account == alternateAccount ? candidate : nil
+                }
+                let grantKeys = ["refreshToken", "refresh_token"]
+                if let verifiedKeychainToken,
+                   verifiedKeychainToken == firstString(candidate, ["accessToken", "access_token"]) {
+                    return candidate
+                }
+                guard let grant = firstString(oauth, grantKeys),
+                      grant == firstString(candidate, grantKeys) else { return nil }
+                return candidate
+            }
+            if let refreshedOAuth = updatedFile ?? updatedKeychain,
+               let refreshedToken = firstString(refreshedOAuth, ["accessToken", "access_token"]) {
+                var retryRequest = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
+                retryRequest.httpMethod = "GET"
+                retryRequest.setValue("Bearer \(refreshedToken)", forHTTPHeaderField: "Authorization")
+                retryRequest.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+                if let retryPayload = try? await requestJSON(retryRequest) {
+                    let retryDetails = await claudeUsageDetails(payload: retryPayload, usageRequest: retryRequest)
+                    let retryWindows = parseClaude(retryPayload, planType: claudePlanName(refreshedOAuth), observedAt: now()).map { value in
+                        var value = value
+                        value.usageDetails = retryDetails
+                        return value
+                    }
+                    if !retryWindows.isEmpty {
+                        return ProviderRead(provider: provider, windows: retryWindows, issue: nil)
                     }
                 }
-            }
-            if !renewed {
-                // The throttle limits Claude Code execution, not silent state
-                // discovery. A file-sourced rejected token may coexist with a
-                // renewable Keychain grant we never needed before the request.
-                recoveryFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
-                recoveryAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
             }
             let recoveryRoot = credentialRoot(recoveryAccess)
             let readableLogin = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()) != nil
@@ -1140,11 +1179,11 @@ private extension LocalQuotaReader {
     /// cases the grant cannot cover — no refresh token readable, a refused
     /// grant, no network — where asking Claude Code to recover its own
     /// login is still better than reporting idle.
-    static func makeClaudeRenewer(homeDirectory: URL) -> @Sendable () async -> Void {
+    static func makeClaudeRenewer(homeDirectory: URL) -> @Sendable (ClaudeCredentialRenewer.RotationObserver?) async -> Void {
         let direct = ClaudeCredentialRenewer.live(homeDirectory: homeDirectory)
         let claudeCodeRun = makeClaudeCodeRenewalRun(homeDirectory: homeDirectory)
-        return {
-            if await direct.refresh() { return }
+        return { observer in
+            if await direct.refresh(observeRotation: observer) { return }
             await claudeCodeRun()
         }
     }

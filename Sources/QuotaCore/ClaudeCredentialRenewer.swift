@@ -153,7 +153,11 @@ public struct ClaudeCredentialRenewer: Sendable {
     /// saved login could be renewed directly — no refresh token on this Mac,
     /// every grant refused, or the network failed — leaving the caller to
     /// fall back to asking Claude Code itself.
-    public func refresh() async -> Bool {
+    public func refresh() async -> Bool { await refresh(observeRotation: nil) }
+
+    typealias RotationObserver = @Sendable (Store, String, Data) async -> Void
+
+    func refresh(observeRotation: RotationObserver?) async -> Bool {
         let now = now()
         let candidates: [(Store, [String: Any])] = [
             (.keychain, await readKeychainRoot()),
@@ -168,6 +172,7 @@ public struct ClaudeCredentialRenewer: Sendable {
             case .file: _ = writeFile(refreshed)
             }
             remember(refreshed)
+            await observeRotation?(store, refreshToken, refreshed)
             return true
         }
         return false

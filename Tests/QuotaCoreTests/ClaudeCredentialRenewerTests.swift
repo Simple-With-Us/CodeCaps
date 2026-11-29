@@ -102,7 +102,11 @@ final class ClaudeCredentialRenewerTests: XCTestCase {
             remember: { data in writes.recordRemembered(data) },
             now: { self.now })
 
-        let refreshed = await renewer.refresh()
+        let refreshed = await renewer.refresh { store, originalGrant, fresh in
+            guard case .keychain = store else { return XCTFail("Expected a Keychain rotation") }
+            XCTAssertEqual(originalGrant, "keychain-refresh")
+            XCTAssertEqual(fresh, writes.keychain)
+        }
         XCTAssertTrue(refreshed)
         XCTAssertNil(writes.file)
         let written = try XCTUnwrap(writes.keychain)
