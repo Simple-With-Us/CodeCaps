@@ -24,7 +24,9 @@ name: Mac Release (Sparkle)
 #       (Sparkle's generate_keys -x output).  Repository secret.
 # Pull requests build without credentials and never publish.  A main release
 # fails early if the ASC token or the notarization preflight fails.  Missing
-# certificate or Sparkle material is reported by the publication gate.
+# certificate or Sparkle material is reported by the publication gate.  On
+# main a run that ends without publishing fails:  a merged change that does
+# not publish is a broken release, not a verified build.
 
 on:
   push:
@@ -258,6 +260,7 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "missing=${missing[*]}" >> "$GITHUB_OUTPUT"
             echo "::notice title=Mac release not published::Missing: ${missing[*]}.  The bundle is still built and its signature verified.  See docs/AUTO-UPDATE.md, Secrets."
           fi
 
@@ -518,6 +521,14 @@ jobs:
             sleep 6
           done
           echo "::error::$FEED does not name build $BUILD after a minute."
+          exit 1
+
+      - name: Fail when a main run did not publish
+        if: steps.gate.outputs.publish != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.verify-only != true
+        env:
+          MISSING: ${{ steps.gate.outputs.missing }}
+        run: |
+          echo "::error title=Mac release not published::This run is on main, so it must publish, but release credentials are missing: ${MISSING:-unknown}.  See docs/AUTO-UPDATE.md, Secrets."
           exit 1
 
       - name: Remove the signing keychain and key

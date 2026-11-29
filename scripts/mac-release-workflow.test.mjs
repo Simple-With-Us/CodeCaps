@@ -191,6 +191,21 @@ test('a verify-only dispatch is isolated from the release job, and only main pub
   assert.match(step(workflow, 'Decide whether this run can publish'), /GITHUB_REF" != "refs\/heads\/main[\s\S]*publish=false[\s\S]*exit 0/);
   assert.match(step(workflow, 'Decide whether this run can publish'), /Only a run on main publishes a release\./);
 });
+
+test('a main run that cannot publish fails instead of ending green', () => {
+  // The gate names what is missing as an output the guard step consumes.
+  assert.match(step(workflow, 'Decide whether this run can publish'), /missing=\$\{missing\[\*\]\}/);
+  // A run on main that ends with publish=false fails the job, naming the
+  // missing credentials.  Pull requests keep the verified-only behavior, and
+  // a verify-only dispatch is exempt.
+  const guard = step(workflow, 'Fail when a main run did not publish');
+  assert.match(guard, /steps\.gate\.outputs\.publish != 'true'/);
+  assert.match(guard, /github\.event_name != 'pull_request'/);
+  assert.match(guard, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(guard, /inputs\.verify-only != true/);
+  assert.match(guard, /steps\.gate\.outputs\.missing/);
+  assert.match(guard, /exit 1/);
+});
 function preflight(exitCode, error, missing = false) {
   const dir = mkdtempSync(join(tmpdir(), 'notary-test-'));
   try {
