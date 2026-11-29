@@ -6,6 +6,95 @@ import Foundation
 /// "Other limit").  The menu-bar popover keeps the owner-approved compact
 /// captions ("5h", "7d", "1m") via `popoverCaption`.
 public enum QuotaWindowVocabulary {
+    /// The canonical provider keys that participate in this shared pool.
+    public static let subscriptionPoolProviderKeys: Set<String> = ["cursor", "xai", "grok", "grok-bot"]
+
+    /// The window ids that name the shared pool, per participant.
+    ///
+    /// Each entry is the id's last two components:  the segment that names
+    /// the window's family and the token that names the window inside it.
+    /// They are compared in full, so a window that merely mentions a pool
+    /// word, or whose id merely starts with a pool token, is not the pool.
+    ///
+    /// `plan` is the Cursor reader's included pool, `subscription` the Grok
+    /// reader's credits and the fleet's xAI collector's bucket, and `weekly`
+    /// and `gbu-weekly` the two Grok Bot readers' weekly meter.  The `unknown`
+    /// entries are the placeholders a reader writes when it could not read the
+    /// provider:  they carry no number, and the pool fills them in place
+    /// rather than adding a second row beside them.
+    ///
+    /// The xAI provider takes the `grok` segment as well:  the fleet files
+    /// the Grok credits payload under the xAI key, and the id it carries
+    /// names the reader that produced it.
+    ///
+    /// An id that is not listed here is not in the pool.  That is the safe
+    /// direction:  a window that cannot be named confidently stays out rather
+    /// than standing in for the pool reading.
+    private static let canonicalPoolWindowIDs: [String: Set<String>] = [
+        "cursor": ["cursor:plan", "cursor:unknown", "cursor:subscription"],
+        "xai": ["xai:subscription", "grok:subscription"],
+        "grok": ["grok:subscription", "grok:unknown"],
+        "grok-bot": ["grok-bot:weekly", "grok-bot:gbu-weekly", "grok-bot:unknown",
+                    "grok-bot:gbu-unknown", "grok-bot:subscription"],
+    ]
+
+    /// The labels of the windows that sit beside the pool rather than in it.
+    ///
+    /// They are matched in full.  The id is the identity of a window, so a
+    /// label that merely mentions one of these words no longer decides
+    /// anything on its own:  the id decides, and a label that is one of
+    /// these keeps its window out.
+    private static let nonCanonicalPoolLabels: Set<String> = [
+        // The plan metadata window this app writes for a provider it has no
+        // reading for.  It carries no reading at all.
+        "plan details",
+        // The meters that report money rather than the included pool.
+        "billing cycle spend",
+        "api credits",
+        // A per-account allowance, which is a separate quota of its own.
+        "account allowance",
+    ]
+
+    /// The cadence tokens of the windows that sit beside the pool.
+    ///
+    /// Cursor's plan spend meter reports the billing cycle and shares the
+    /// pool's own window id, so the cadence is what tells the two apart.
+    private static let nonCanonicalCadenceTokens: Set<String> = ["billing-cycle"]
+
+    /// The quota units that mean money rather than the included pool.
+    private static let currencyUnits: Set<String> = ["$", "usd", "us$"]
+
+    /// Shared classification of an included xAI pool using only wire fields.
+    public static func isSharedSubscriptionWindow(providerKey: String, bucketID: String, label: String,
+                                                  unit: String?, cadence: String?) -> Bool {
+        guard subscriptionPoolProviderKeys.contains(providerKey),
+              !currencyUnits.contains(normalizedToken(unit)),
+              !nonCanonicalCadenceTokens.contains(normalizedToken(cadence)),
+              let identity = poolIdentity(of: bucketID),
+              canonicalPoolWindowIDs[providerKey]?.contains(identity) == true,
+              !nonCanonicalPoolLabels.contains(normalizedToken(label)) else { return false }
+        return true
+    }
+
+    /// The provider and the token a window id names.
+    ///
+    /// An id carries an optional source prefix (`local-mac:grok:subscription`,
+    /// `shared-pool:<origin>:grok:subscription`), so the last two components
+    /// are the identity, exactly as `QuotaResponse.dedupedGrokSubscription`
+    /// reads them.
+    private static func poolIdentity(of id: String) -> String? {
+        let parts = id.split(separator: ":")
+        guard parts.count >= 2 else { return nil }
+        return "\(parts[parts.count - 2]):\(parts[parts.count - 1])"
+    }
+
+    /// A comparable form of a label, unit or token: trimmed and lowercased,
+    /// so the canonical sets are compared against the value the reader wrote
+    /// rather than against its spacing.
+    private static func normalizedToken(_ value: String?) -> String {
+        (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     /// MiniMax's `general` / `coding_plan` interval is the coding-plan
     /// allowance whose provider-defined cadence is five hours.  Some synced
     /// and older wire rows mislabeled that interval as `1d`; use the model and
