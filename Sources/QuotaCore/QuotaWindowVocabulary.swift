@@ -56,7 +56,7 @@ public enum QuotaWindowVocabulary {
     public static func isSharedSubscriptionWindow(providerKey: String, bucketID: String, label: String,
                                                   unit: String?, cadence: String?) -> Bool {
         guard subscriptionPoolProviderKeys.contains(providerKey),
-              !isMoneyMeter(cadenceToken: cadence, quotaUnit: unit, label: label),
+              !QuotaCapRule.isMoneyMeter(cadenceToken: cadence, quotaUnit: unit, label: label),
               let identity = poolIdentity(of: bucketID),
               canonicalPoolWindowIDs[providerKey]?.contains(identity) == true,
               !nonCanonicalPoolLabels.contains(normalizedToken(label)) else { return false }
