@@ -188,37 +188,34 @@ public struct LocalQuotaReader: Sendable {
             var recoveryFile = file
             var recoveryAccess = access
             try Task.checkCancellation()
-            // A non-expired file token can be rejected while Claude Code's
-            // Keychain login is already current. Prefer that existing login
-            // over running renewal; don't issue the same rejected token twice.
-            recoveryAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) {
-                await readClaudeCredential()
-            }
-            if let alternate = ClaudeOAuthParser.validOAuth(in: credentialRoot(recoveryAccess), now: now()),
-               let alternateToken = firstString(alternate, ["accessToken", "access_token"]),
-               alternateToken != token {
-                var alternateRequest = request
-                alternateRequest.setValue("Bearer \(alternateToken)", forHTTPHeaderField: "Authorization")
-                if let alternatePayload = try? await requestJSON(alternateRequest) {
-                    let details = await claudeUsageDetails(payload: alternatePayload, usageRequest: alternateRequest)
-                    let windows = parseClaude(alternatePayload, planType: claudePlanName(alternate), observedAt: now()).map {
-                        var window = $0
-                        window.usageDetails = details
-                        return window
-                    }
-                    if !windows.isEmpty {
-                        return ProviderRead(provider: provider, windows: windows, issue: nil)
-                    }
-                }
-            }
-            try Task.checkCancellation()
             let renewed = await renewalThrottle.perform(now: now(), action: renewClaudeLogin)
             if renewed {
                 ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
                 recoveryFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
                 recoveryAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
-                if let refreshedOAuth = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now())
-                    ?? ClaudeOAuthParser.validOAuth(in: credentialRoot(recoveryAccess), now: now()),
+                let originalFileToken = firstString(ClaudeOAuthParser.validOAuth(in: file, now: now()) ?? [:],
+                                                    ["accessToken", "access_token"])
+                let updatedFile = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()).flatMap {
+                    firstString($0, ["accessToken", "access_token"]) == token ? nil : $0
+                }
+                let updatedKeychain = ClaudeOAuthParser.validOAuth(in: credentialRoot(recoveryAccess), now: now()).flatMap {
+                    candidate -> [String: Any]? in
+                    guard firstString(candidate, ["accessToken", "access_token"]) != token else { return nil }
+                    guard originalFileToken == token else { return candidate }
+                    // When the rejected login came from a file, do not silently
+                    // switch to a different user's Keychain quota. An explicit
+                    // account identity (or the same stored refresh grant) must match.
+                    let accountKeys = ["accountUuid", "accountUUID", "account_uuid", "accountId", "account_id"]
+                    if let account = firstString(oauth, accountKeys),
+                       let alternateAccount = firstString(candidate, accountKeys) {
+                        return account == alternateAccount ? candidate : nil
+                    }
+                    let grantKeys = ["refreshToken", "refresh_token"]
+                    guard let grant = firstString(oauth, grantKeys),
+                          grant == firstString(candidate, grantKeys) else { return nil }
+                    return candidate
+                }
+                if let refreshedOAuth = updatedFile ?? updatedKeychain,
                    let refreshedToken = firstString(refreshedOAuth, ["accessToken", "access_token"]) {
                     var retryRequest = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
                     retryRequest.httpMethod = "GET"
@@ -242,6 +239,9 @@ public struct LocalQuotaReader: Sendable {
                 // discovery. A file-sourced rejected token may coexist with a
                 // renewable Keychain grant we never needed before the request.
                 recoveryFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
+                recoveryAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) {
+                    await readClaudeCredential()
+                }
             }
             let recoveryRoot = credentialRoot(recoveryAccess)
             let readableLogin = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()) != nil
