@@ -352,12 +352,15 @@ public struct CompanionContentView: View {
                         Text("History starts with readings saved on this device.").foregroundStyle(.secondary)
                     } else {
                         Chart(history) { point in
-                            LineMark(x: .value("Reading", point.date),
-                                     y: .value("Remaining", point.remaining))
-                                .foregroundStyle(by: .value("Window", point.window))
+                            if point.verifiedSeries != nil {
+                                LineMark(x: .value("Reading", point.date),
+                                         y: .value("Remaining", point.remaining),
+                                         series: .value("Series", point.chartSeries))
+                                    .foregroundStyle(by: .value("Window", point.legendLabel))
+                            }
                             PointMark(x: .value("Reading", point.date),
                                       y: .value("Remaining", point.remaining))
-                                .foregroundStyle(by: .value("Window", point.window))
+                                .foregroundStyle(by: .value("Window", point.legendLabel))
                                 .symbolSize(6)
                         }
                         .chartYScale(domain: 0...100)
