@@ -228,6 +228,31 @@ final class LocalQuotaReaderTests: XCTestCase {
         XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 90)
     }
 
+    func testRejectedFileGrantUsesExistingKeychainLoginWithoutRenewing() async throws {
+        let home = try makeFixtureHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeJSON(["claudeAiOauth": ["accessToken": "fixture-revoked-file", "expiresAt": 4_102_444_800_000]],
+                      to: home.appendingPathComponent(".claude/.credentials.json"))
+        let keychain = Data(#"{"claudeAiOauth":{"accessToken":"fixture-current-keychain","expiresAt":4102444800000}}"#.utf8)
+        let reader = LocalQuotaReader(
+            homeDirectory: home, now: { self.observedAt },
+            fetchJSON: { request in
+                if request.url?.path.hasSuffix("/profile") == true { return Self.httpResponse("{}") }
+                switch request.value(forHTTPHeaderField: "Authorization").map({ String($0.dropFirst(7)) }) {
+                case "fixture-revoked-file": return Self.httpResponse("{}", status: 401)
+                case "fixture-current-keychain": return Self.httpResponse(#"{"five_hour":{"utilization":20}}"#)
+                default: XCTFail("Unexpected quota credential selection"); return Self.httpResponse("{}", status: 401)
+                }
+            },
+            runAntigravity: { Data("{}".utf8) },
+            readClaudeCredential: { .authorized(keychain) },
+            renewClaudeLogin: { XCTFail("A valid alternate login should not trigger renewal") }
+        )
+        let result = await reader.read()
+        XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 80)
+        XCTAssertNil(result.issues["anthropic"])
+    }
+
     func testClaudeFileTokenUsageRejectionDoesNotSaySignInAgain() async throws {
         let home = try makeFixtureHome()
         defer { try? FileManager.default.removeItem(at: home) }
