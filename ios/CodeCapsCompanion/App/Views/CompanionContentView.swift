@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 /// The main content view of the CodeCaps iOS companion app.
 public struct CompanionContentView: View {
@@ -8,6 +9,7 @@ public struct CompanionContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingSettings: Bool
     @State private var expandedIds: Set<String> = []
+    @State private var selectedPlatform: CompanionQuotaItem?
     @State private var settingsTab: CompanionSettingsTab
     #if os(iOS)
     @State private var platformOrderEditMode: EditMode = .inactive
@@ -50,10 +52,13 @@ public struct CompanionContentView: View {
                         errorBanner(stale)
                     }
 
-                    if model.items.isEmpty {
+                    if model.displayPlatforms.isEmpty {
                         emptyState
+                    } else if model.visiblePlatforms.isEmpty {
+                        Button("Choose Platforms") { showingSettings = true }
+                            .padding(24)
                     } else {
-                        ForEach(model.items) { item in
+                        ForEach(model.visiblePlatforms) { item in
                             quotaCard(item)
                         }
                     }
@@ -115,6 +120,9 @@ public struct CompanionContentView: View {
             .alert(item: Binding(get: { model.inAppAlert }, set: { if $0 == nil { model.dismissInAppAlert() } })) { alert in
                 Alert(title: Text(alert.title), message: Text(alert.body), dismissButton: .default(Text("Done")))
             }
+            .sheet(item: $selectedPlatform) { selected in
+                platformDetails(model.displayPlatforms.first { $0.id == selected.id } ?? selected)
+            }
             #if os(iOS)
             .fullScreenCover(isPresented: $showingSettings) {
                 companionSettingsView
@@ -158,6 +166,12 @@ public struct CompanionContentView: View {
 
     // MARK: - Fleet status (pinned navigation bar)
 
+    private var platformCountLabel: String {
+        let total = model.displayPlatforms.count
+        let visible = model.visiblePlatforms.count
+        return visible == total ? "\(total) Platforms Monitored" : "\(visible) of \(total) Platforms Shown"
+    }
+
     private var fleetStatusToolbarContent: some View {
         HStack(spacing: 8) {
             Image("codecaps-mark")
@@ -173,7 +187,7 @@ public struct CompanionContentView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(CompanionTheme.supporting)
                     .lineLimit(1)
-                Text("\(model.items.count) Platforms Monitored")
+                Text(platformCountLabel)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -190,7 +204,7 @@ public struct CompanionContentView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Your Plans, \(model.items.count) platforms monitored")
+        .accessibilityLabel("Your Plans, \(platformCountLabel)")
     }
 
     // MARK: - Error Banner
@@ -323,8 +337,65 @@ public struct CompanionContentView: View {
             showSubtitle: model.items.contains { $0.id != item.id && $0.title == item.title },
             alarmsAll: model.alarmsAll,
             toggleExpanded: { toggleExpanded(item.id) },
-            toggleAlarm: { model.toggleProviderAlarm(for: item.id) }
+            toggleAlarm: { model.toggleProviderAlarm(for: item.id) },
+            openDetails: { selectedPlatform = item }
         )
+    }
+
+    private func platformDetails(_ item: CompanionQuotaItem) -> some View {
+        let history = model.usageHistory[item.id] ?? []
+        let resets = CompanionQuotaModel.unexpectedResets(in: history)
+        return NavigationStack {
+            List {
+                Section("Usage History") {
+                    if history.isEmpty {
+                        Text("History starts with readings saved on this device.").foregroundStyle(.secondary)
+                    } else {
+                        Chart(history) { point in
+                            LineMark(x: .value("Reading", point.date),
+                                     y: .value("Remaining", point.remaining))
+                                .foregroundStyle(by: .value("Window", point.window))
+                            PointMark(x: .value("Reading", point.date),
+                                      y: .value("Remaining", point.remaining))
+                                .foregroundStyle(by: .value("Window", point.window))
+                                .symbolSize(6)
+                        }
+                        .chartYScale(domain: 0...100)
+                        .chartYAxisLabel("Percent remaining")
+                        .frame(minHeight: 180)
+                        Text("Readings saved on this device").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Possible Off-Schedule Resets") {
+                    if resets.isEmpty {
+                        Text("None detected in saved readings.").foregroundStyle(.secondary)
+                    }
+                    ForEach(resets.prefix(10)) { reset in
+                        LabeledContent(reset.window, value: reset.date.formatted(date: .abbreviated, time: .shortened))
+                    }
+                }
+                Section("Plan") {
+                    if item.providerDetailRows.isEmpty {
+                        Text("No plan information detected.").foregroundStyle(.secondary)
+                    } else {
+                        CompanionProviderDetailsView(rows: item.providerDetailRows)
+                    }
+                }
+                Section("Latest Readings") {
+                    let rows = item.cardWindows(scope: .allSources) + item.cardDetailWindows(scope: .allSources)
+                    if rows.isEmpty { Text("No readings available.").foregroundStyle(.secondary) }
+                    ForEach(rows) { window in
+                        CompanionMeterView(caption: window.caption, window: window)
+                    }
+                }
+            }
+            .navigationTitle(item.companionDisplayTitle)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { selectedPlatform = nil }
+                }
+            }
+        }
     }
 
     // MARK: - Companion Provider Details View
@@ -462,6 +533,24 @@ public struct CompanionContentView: View {
         // Two pools of one provider share a title (Antigravity's Gemini and
         // Third-Party pools), so a row whose title is not unique also shows
         // the subtitle its home card carries (owner, 2026-11-06).
+        Section("Show Platforms") {
+            ForEach(model.displayPlatforms) { item in
+                Toggle(isOn: Binding(
+                    get: { !model.hiddenPlatformIds.contains(item.id) },
+                    set: { model.setPlatformVisible(item.id, visible: $0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.companionDisplayTitle)
+                        if let subtitle = item.companionDisplaySubtitle,
+                           item.providerKey == "alibaba-token-plan" || model.displayPlatforms.contains(where: {
+                               $0.id != item.id && $0.title == item.title
+                           }) {
+                            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
         let duplicatedTitles = Set(model.items.map(\.title).filter { title in
             model.items.count(where: { $0.title == title }) > 1
         })
@@ -470,10 +559,10 @@ public struct CompanionContentView: View {
                 HStack(spacing: 10) {
                     CompanionProviderLogo(item: item, size: 24)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(item.title)
+                        Text(item.companionDisplayTitle)
                             .font(.system(size: 14, weight: .medium))
-                        if duplicatedTitles.contains(item.title),
-                           let subtitle = item.subtitle, !subtitle.isEmpty {
+                        if duplicatedTitles.contains(item.title) || item.providerKey == "alibaba-token-plan",
+                           let subtitle = item.companionDisplaySubtitle, !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
@@ -856,27 +945,29 @@ public struct CompanionQuotaRow: View {
     public var alarmsAll: Bool
     private let toggleExpanded: () -> Void
     private let toggleAlarm: () -> Void
+    private let openDetails: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var identityWidth: CGFloat = 112
 
     public init(item: CompanionQuotaItem, isExpanded: Bool = false,
                 showSubtitle: Bool = false, alarmsAll: Bool = true,
-                toggleExpanded: @escaping () -> Void = {}, toggleAlarm: @escaping () -> Void = {}) {
+                toggleExpanded: @escaping () -> Void = {}, toggleAlarm: @escaping () -> Void = {},
+                openDetails: (() -> Void)? = nil) {
         self.item = item
         self.isExpanded = isExpanded
         self.showSubtitle = showSubtitle
         self.alarmsAll = alarmsAll
         self.toggleExpanded = toggleExpanded
         self.toggleAlarm = toggleAlarm
+        self.openDetails = openDetails
     }
 
     private var windows: [CompanionWindowItem] { item.cardWindows(scope: .allSources) }
-    private var usableExtra: CompanionWindowItem? {
+    private var extraAllowance: CompanionWindowItem? {
         guard item.providerKey == "muse-assist" else { return nil }
         return windows.first {
             QuotaWindowVocabulary.isMuseAssistExtra(providerKey: item.providerKey,
                 windowToken: $0.rawWindowToken, label: $0.label, resetAt: $0.resetAt)
-                && (($0.remainingPercent ?? 0) > 0 || ($0.absoluteRemaining ?? 0) > 0)
         }
     }
 
@@ -893,16 +984,22 @@ public struct CompanionQuotaRow: View {
                     identity.frame(width: identityWidth, alignment: .leading)
                     summary.frame(maxWidth: .infinity, alignment: .leading)
                     alarmButton
-                    if item.isExpandable {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                            .accessibilityHidden(true)
-                    }
+
                 }
                 .frame(minHeight: 44)
-                .padding(.vertical, 2)
+                .padding(.vertical, 6)
+            }
+            if item.isExpandable {
+                Button(action: toggleExpanded) {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "Collapse quota windows" : "Expand quota windows")
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             if isExpanded && item.isExpandable {
                 VStack(alignment: .leading, spacing: 8) {
@@ -916,9 +1013,10 @@ public struct CompanionQuotaRow: View {
             Divider()
         }
         .contentShape(Rectangle())
-        .onTapGesture { if item.isExpandable { toggleExpanded() } }
+        .onTapGesture { if let openDetails { openDetails() } else if item.isExpandable { toggleExpanded() } }
         .accessibilityIdentifier("quota-row-\(item.id)")
         .accessibilityActions {
+            if let openDetails { Button("Open Usage History and Plan", action: openDetails) }
             if item.isExpandable {
                 Button(isExpanded ? "Collapse Details" : "Show Details", action: toggleExpanded)
             }
@@ -929,14 +1027,14 @@ public struct CompanionQuotaRow: View {
         HStack(spacing: 6) {
             CompanionProviderLogo(item: item, size: 22, showsBackground: false)
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.title)
+                Text(item.companionDisplayTitle)
                     .font(.subheadline.weight(.semibold))
-                    .italic(item.atCapWindow(scope: .allSources) != nil && usableExtra == nil)
-                    .foregroundStyle(item.atCapWindow(scope: .allSources) != nil && usableExtra == nil
+                    .italic(item.atCapWindow(scope: .allSources) != nil && extraAllowance == nil)
+                    .foregroundStyle(item.atCapWindow(scope: .allSources) != nil && extraAllowance == nil
                         ? CompanionTheme.supporting : .primary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .minimumScaleFactor(0.85)
-                if showSubtitle, let subtitle = item.subtitle, !subtitle.isEmpty {
+                if showSubtitle || item.providerKey == "alibaba-token-plan", let subtitle = item.companionDisplaySubtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -964,52 +1062,79 @@ public struct CompanionQuotaRow: View {
 
     @ViewBuilder private var summary: some View {
         if let cap = item.atCapSummary(scope: .allSources) {
-            if let extra = usableExtra {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(cap).font(.caption2).foregroundStyle(CompanionTheme.supporting)
-                    CompanionMeterView(caption: extra.caption, window: extra)
+            VStack(spacing: 5) {
+                Text(cap)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits {
+                    HStack(spacing: 8) { capNotes }
+                    VStack(spacing: 3) { capNotes }
                 }
-                .accessibilityElement(children: .combine)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(cap)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let exact = item.atCapResetExactTime(scope: .allSources), !exact.isEmpty {
-                        Text(exact).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    if let cue = item.atCapReadingAgeCue(scope: .allSources) {
-                        Text(cue).font(.caption2).foregroundStyle(CompanionTheme.supporting)
-                    }
-                }
-                .accessibilityElement(children: .combine)
+                if let extraAllowance { extraMeter(extraAllowance) }
+                sharedSourceLabel
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
         } else if windows.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(spacing: 4) {
                 if let lastReading = item.deadCopyObservedAt {
                     Text("Waiting for a fresh reading")
-                        .font(.caption).foregroundStyle(CompanionTheme.supporting)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                     Text("Last reading \(UpdatedStamp.label(lastReading))")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(CompanionTheme.supporting)
                 } else {
-                    Text("Unavailable").font(.caption).foregroundStyle(CompanionTheme.supporting)
+                    Text("Unavailable").font(.subheadline).foregroundStyle(CompanionTheme.supporting)
                 }
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
         } else {
             let first = item.cardShortWindow(scope: .allSources)?.window ?? windows.first
             let second = item.cardLongWindow(scope: .allSources)?.window
-            HStack(spacing: 8) {
-                if let first {
-                    CompanionMeterView(caption: first.caption, window: first)
+            VStack(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 10) { primaryMeters(first, second) }
+                    VStack(spacing: 7) { primaryMeters(first, second) }
                 }
-                if let second, second.id != first?.id {
-                    CompanionMeterView(caption: second.caption, window: second)
-                } else {
-                    Color.clear.frame(maxWidth: .infinity, maxHeight: 1).accessibilityHidden(true)
+                if let extraAllowance, extraAllowance.id != first?.id, extraAllowance.id != second?.id {
+                    extraMeter(extraAllowance)
                 }
+                sharedSourceLabel
             }
         }
+    }
+
+    @ViewBuilder private var sharedSourceLabel: some View {
+        if let borrowed = windows.first(where: { $0.id.hasPrefix("companion-fallback:") }),
+           let donor = borrowed.source {
+            Text("Shared via \(donor)").font(.caption2).foregroundStyle(CompanionTheme.supporting)
+        }
+    }
+
+    @ViewBuilder private var capNotes: some View {
+        if let exact = item.atCapResetExactTime(scope: .allSources), !exact.isEmpty {
+            Text(exact).font(.caption).foregroundStyle(CompanionTheme.supporting)
+        }
+        if let cue = item.atCapReadingAgeCue(scope: .allSources) {
+            Text(cue).font(.caption).foregroundStyle(CompanionTheme.supporting)
+        }
+    }
+
+    @ViewBuilder private func primaryMeters(_ first: CompanionWindowItem?, _ second: CompanionWindowItem?) -> some View {
+        if let first {
+            CompanionMeterView(caption: first.id == extraAllowance?.id ? "Extra" : first.caption, window: first)
+                .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? nil : 79)
+        }
+        if let second, second.id != first?.id {
+            CompanionMeterView(caption: second.id == extraAllowance?.id ? "Extra" : second.caption, window: second)
+                .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? nil : 79)
+        }
+    }
+
+    private func extraMeter(_ window: CompanionWindowItem) -> some View {
+        CompanionMeterView(caption: "Extra", window: window)
     }
 }
 
@@ -1024,8 +1149,24 @@ public struct CompanionMeterView: View {
         self.window = window
     }
 
+    private var meterPercent: Double? {
+        guard !window.isMasked else { return nil }
+        if let pct = window.remainingPercent, pct.isFinite { return pct }
+        if caption == "Extra", let left = window.absoluteRemaining, let limit = window.absoluteLimit,
+           left.isFinite, limit.isFinite, limit > 0 { return 100 * min(1, max(0, left / limit)) }
+        return nil
+    }
+
+    private var meterValue: String {
+        if let pct = meterPercent { return "\(Int(min(100, max(0, pct)).rounded()))%" }
+        if caption == "Extra", !window.isMasked, let left = window.absoluteRemaining, left.isFinite {
+            return left.formatted(.number.precision(.fractionLength(0...1)))
+        }
+        return window.displayPercent
+    }
+
     private var pacingBackground: Color {
-        guard !window.isMasked, let remaining = window.remainingPercent, remaining.isFinite else { return .clear }
+        guard let remaining = meterPercent else { return .clear }
         if let elapsed = window.elapsedFraction(), elapsed.isFinite, elapsed > 0, elapsed < 1 {
             let delta = remaining - (1 - elapsed) * 100
             if delta >= 15 { return .green.opacity(0.18 + 0.12 * min(1, (delta - 15) / 40)) }
@@ -1038,40 +1179,42 @@ public struct CompanionMeterView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
+        VStack(spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(caption)
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                CompanionUsageBar(
-                    remainingPercent: window.isMasked ? nil : window.remainingPercent.flatMap { $0.isFinite ? $0 : nil },
-                    elapsedFraction: window.isMasked ? nil : window.elapsedFraction().flatMap { $0.isFinite ? $0 : nil }, height: 6
-                )
-                .frame(minWidth: 24)
-                Text(window.displayPercent)
-                    .font(.caption2.weight(.semibold).monospacedDigit())
+                Spacer(minLength: 2)
+                Text(meterValue)
+                    .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 3)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 1)
-                    .background(pacingBackground, in: RoundedRectangle(cornerRadius: 3))
+                    .background(pacingBackground, in: RoundedRectangle(cornerRadius: 4))
                     .fixedSize()
             }
-            Text(window.meterCountdown())
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            CompanionUsageBar(
+                remainingPercent: meterPercent,
+                elapsedFraction: window.isMasked ? nil : window.elapsedFraction(), height: 9
+            )
+            if !window.meterCountdown().isEmpty {
+                Text(window.meterCountdown())
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(CompanionTheme.supporting)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            }
             if let cue = window.staleReadingCue() {
                 Text(cue)
-                    .font(.caption2)
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(CompanionTheme.warning)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(caption), \(window.displayPercent) remaining, resets in \(window.meterCountdown())\(window.staleReadingCue().map { ", \($0)" } ?? "")")
+        .accessibilityLabel("\(caption), \(meterValue) remaining, resets in \(window.meterCountdown())\(window.staleReadingCue().map { ", \($0)" } ?? "")")
     }
 }
 
@@ -1169,7 +1312,7 @@ public struct CompanionUsageBar: View {
                     // stays off the rounded ends, and a halo trimmed to the bar.
                     let markerWidth: CGFloat = 3.0
                     let haloPadding: CGFloat = 1.0
-                    let markerHeight: CGFloat = 18
+                    let markerHeight: CGFloat = height + 5
                     let layout = markerLayout(fraction: CGFloat(frac), totalWidth: totalWidth, markerWidth: markerWidth, haloPadding: haloPadding)
                     let markerX = layout.center
 
@@ -1219,7 +1362,7 @@ public struct CompanionProviderLogo: View {
     /// Antigravity's supplied arch and Gemini's star keep their color here.
     private var isMonochrome: Bool {
         guard let name = resolvedLogoName else { return false }
-        return ["provider-openai", "provider-cursor", "provider-grok", "provider-grok-bot", "provider-copilot"]
+        return ["provider-openai", "provider-cursor", "provider-grok", "provider-grok-bot", "provider-copilot", "provider-xai"]
             .contains(name)
     }
 
@@ -1264,6 +1407,12 @@ public struct CompanionProviderLogo: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(width: markSize, height: markSize)
                 }
+            } else if item.providerKey == "alibaba-token-plan" {
+                CompanionAlibabaMark()
+                    .fill(colorScheme == .dark ? Color(red: 1, green: 0.53, blue: 0.22)
+                                               : Color(red: 1, green: 0.39, blue: 0))
+                    .aspectRatio(447.0 / 279.0, contentMode: .fit)
+                    .frame(width: markSize, height: markSize)
             } else if let logoName = resolvedLogoName {
                 if isMonochrome {
                     Image(logoName)
@@ -1278,6 +1427,9 @@ public struct CompanionProviderLogo: View {
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .frame(width: markSize, height: markSize)
+                        .background {
+                            if colorScheme == .dark { RoundedRectangle(cornerRadius: 4).fill(.white) }
+                        }
                 }
             } else {
                 Image(systemName: item.fallbackSymbolName)
@@ -1324,5 +1476,35 @@ public struct SettingsRefreshButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.72 : 1.0)
             .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
             .animation(.easeInOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+
+// Outline traced from the supplied Alibaba mark, with no opaque background.
+private struct CompanionAlibabaMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width / 447, y: rect.minY + y * rect.height / 279)
+        }
+        for mirrored in [false, true] {
+            func mark(_ x: CGFloat, _ y: CGFloat) -> CGPoint { pt(mirrored ? 447 - x : x, y) }
+            path.move(to: mark(173, 0))
+            path.addLine(to: mark(148, 34))
+            path.addLine(to: mark(81, 54))
+            path.addQuadCurve(to: mark(55, 82), control: mark(55, 62))
+            path.addLine(to: mark(55, 195))
+            path.addQuadCurve(to: mark(81, 224), control: mark(55, 215))
+            path.addLine(to: mark(148, 245))
+            path.addLine(to: mark(173, 279))
+            path.addLine(to: mark(77, 279))
+            path.addQuadCurve(to: mark(0, 203), control: mark(0, 279))
+            path.addLine(to: mark(0, 76))
+            path.addQuadCurve(to: mark(77, 0), control: mark(0, 0))
+            path.closeSubpath()
+        }
+        path.addRect(CGRect(x: pt(149, 122).x, y: pt(149, 122).y,
+                            width: rect.width * 149 / 447, height: rect.height * 34 / 279))
+        return path
     }
 }
