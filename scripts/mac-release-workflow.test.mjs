@@ -192,7 +192,7 @@ test('a verify-only dispatch is isolated from the release job, and only main pub
   assert.match(step(workflow, 'Decide whether this run can publish'), /Only a run on main publishes a release\./);
 });
 
-test('a main run that cannot publish fails instead of ending green (audit gap A9)', () => {
+test('a main run that cannot publish fails instead of ending green', () => {
   // The gate names what is missing as an output the guard step consumes.
   assert.match(step(workflow, 'Decide whether this run can publish'), /missing=\$\{missing\[\*\]\}/);
   // A run on main that ends with publish=false fails the job, naming the
