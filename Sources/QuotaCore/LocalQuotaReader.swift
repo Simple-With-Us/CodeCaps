@@ -171,6 +171,9 @@ public struct LocalQuotaReader: Sendable {
                                 needsConsent: state.needsConsent)
         }
 
+        // Capture the selected store before the rejected file token can expire.
+        let selectedFromFile = firstString(ClaudeOAuthParser.validOAuth(in: file, now: now()) ?? [:],
+                                           ["accessToken", "access_token"]) == token
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -193,15 +196,13 @@ public struct LocalQuotaReader: Sendable {
                 ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
                 recoveryFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
                 recoveryAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
-                let originalFileToken = firstString(ClaudeOAuthParser.validOAuth(in: file, now: now()) ?? [:],
-                                                    ["accessToken", "access_token"])
                 let updatedFile = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()).flatMap {
                     firstString($0, ["accessToken", "access_token"]) == token ? nil : $0
                 }
                 let updatedKeychain = ClaudeOAuthParser.validOAuth(in: credentialRoot(recoveryAccess), now: now()).flatMap {
                     candidate -> [String: Any]? in
                     guard firstString(candidate, ["accessToken", "access_token"]) != token else { return nil }
-                    guard originalFileToken == token else { return candidate }
+                    guard selectedFromFile else { return candidate }
                     // When the rejected login came from a file, do not silently
                     // switch to a different user's Keychain quota. An explicit
                     // account identity (or the same stored refresh grant) must match.
