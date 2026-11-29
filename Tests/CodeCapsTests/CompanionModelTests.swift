@@ -53,7 +53,7 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertTrue(source.contains("guard let remainingPercent, remainingPercent.isFinite else { return .secondary }"))
         XCTAssertTrue(source.contains("Int(min(100, max(0, remainingPercent)).rounded())"))
         let view = try String(contentsOf: Self.companionContentViewURL!, encoding: .utf8)
-        XCTAssertTrue(view.contains("window.remainingPercent.flatMap { $0.isFinite ? $0 : nil }"))
+        XCTAssertTrue(view.contains("window.remainingPercent.flatMap({ $0.isFinite ? $0 : nil })"))
         XCTAssertTrue(view.contains("window.elapsedFraction().flatMap { $0.isFinite ? $0 : nil }"))
     }
 
@@ -680,7 +680,7 @@ final class CompanionModelTests: XCTestCase {
         )
         let view = try readCompanionContentViewSource()
         XCTAssertTrue(view.contains("remainingPercent: win.isMasked ? nil : win.remainingPercent"))
-        XCTAssertTrue(view.contains("remainingPercent: window.isMasked ? nil : window.remainingPercent"))
+        XCTAssertTrue(view.contains("guard !window.isMasked else { return nil }") && view.contains("remainingPercent: meterPercent"))
     }
 
     /// The Mac masks a pool's five-hour window at 0.5% remaining, because the
@@ -1047,11 +1047,11 @@ final class CompanionModelTests: XCTestCase {
     func testReorderRowShowsPoolSubtitleWhenTitleIsShared() throws {
         let content = try readCompanionContentViewSource()
         XCTAssertTrue(
-            content.contains("duplicatedTitles.contains(item.title)"),
+            content.contains("duplicatedTitles.contains(item.companionDisplayTitle)"),
             "a row whose title another row also carries must show its pool subtitle"
         )
         XCTAssertTrue(
-            content.contains("let subtitle = item.subtitle"),
+            content.contains("let subtitle = item.companionDisplaySubtitle"),
             "the reorder row reuses the home card's own subtitle, never a renamed provider"
         )
     }
