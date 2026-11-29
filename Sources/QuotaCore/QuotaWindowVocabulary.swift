@@ -32,7 +32,7 @@ public enum QuotaWindowVocabulary {
     /// than standing in for the pool reading.
     private static let canonicalPoolWindowIDs: [String: Set<String>] = [
         "cursor": ["cursor:plan", "cursor:unknown", "cursor:subscription"],
-        "xai": ["xai:subscription", "grok:subscription"],
+        "xai": ["xai:subscription", "xai:unknown", "grok:subscription"],
         "grok": ["grok:subscription", "grok:unknown"],
         "grok-bot": ["grok-bot:weekly", "grok-bot:gbu-weekly", "grok-bot:unknown",
                     "grok-bot:gbu-unknown", "grok-bot:subscription"],
@@ -48,28 +48,15 @@ public enum QuotaWindowVocabulary {
         // The plan metadata window this app writes for a provider it has no
         // reading for.  It carries no reading at all.
         "plan details",
-        // The meters that report money rather than the included pool.
-        "billing cycle spend",
-        "api credits",
         // A per-account allowance, which is a separate quota of its own.
         "account allowance",
     ]
-
-    /// The cadence tokens of the windows that sit beside the pool.
-    ///
-    /// Cursor's plan spend meter reports the billing cycle and shares the
-    /// pool's own window id, so the cadence is what tells the two apart.
-    private static let nonCanonicalCadenceTokens: Set<String> = ["billing-cycle"]
-
-    /// The quota units that mean money rather than the included pool.
-    private static let currencyUnits: Set<String> = ["$", "usd", "us$"]
 
     /// Shared classification of an included xAI pool using only wire fields.
     public static func isSharedSubscriptionWindow(providerKey: String, bucketID: String, label: String,
                                                   unit: String?, cadence: String?) -> Bool {
         guard subscriptionPoolProviderKeys.contains(providerKey),
-              !currencyUnits.contains(normalizedToken(unit)),
-              !nonCanonicalCadenceTokens.contains(normalizedToken(cadence)),
+              !isMoneyMeter(cadenceToken: cadence, quotaUnit: unit, label: label),
               let identity = poolIdentity(of: bucketID),
               canonicalPoolWindowIDs[providerKey]?.contains(identity) == true,
               !nonCanonicalPoolLabels.contains(normalizedToken(label)) else { return false }
