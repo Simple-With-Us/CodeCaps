@@ -330,11 +330,16 @@ public struct CompanionContentView: View {
         }
     }
 
+    private var duplicatedDisplayTitles: Set<String> {
+        let grouped = Dictionary(grouping: model.displayPlatforms, by: \.companionDisplayTitle)
+        return Set(grouped.filter { $0.value.count > 1 }.keys)
+    }
+
     private func quotaCard(_ item: CompanionQuotaItem) -> some View {
         CompanionQuotaRow(
             item: item,
             isExpanded: expandedIds.contains(item.id),
-            showSubtitle: model.items.contains { $0.id != item.id && $0.title == item.title },
+            showSubtitle: duplicatedDisplayTitles.contains(item.companionDisplayTitle),
             alarmsAll: model.alarmsAll,
             toggleExpanded: { toggleExpanded(item.id) },
             toggleAlarm: { model.toggleProviderAlarm(for: item.id) },
@@ -546,7 +551,7 @@ public struct CompanionContentView: View {
                         Text(item.companionDisplayTitle)
                         if let subtitle = item.companionDisplaySubtitle,
                            item.providerKey == "alibaba-token-plan" || model.displayPlatforms.contains(where: {
-                               $0.id != item.id && $0.title == item.title
+                               $0.id != item.id && $0.companionDisplayTitle == item.companionDisplayTitle
                            }) {
                             Text(subtitle).font(.caption).foregroundStyle(.secondary)
                         }
@@ -554,9 +559,7 @@ public struct CompanionContentView: View {
                 }
             }
         }
-        let duplicatedTitles = Set(model.items.map(\.title).filter { title in
-            model.items.count(where: { $0.title == title }) > 1
-        })
+        let duplicatedTitles = duplicatedDisplayTitles
         Section {
             ForEach(model.items) { item in
                 HStack(spacing: 10) {
@@ -564,8 +567,8 @@ public struct CompanionContentView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.companionDisplayTitle)
                             .font(.system(size: 14, weight: .medium))
-                        if duplicatedTitles.contains(item.title) || item.providerKey == "alibaba-token-plan",
-                           let subtitle = item.companionDisplaySubtitle, !subtitle.isEmpty {
+                        if duplicatedTitles.contains(item.companionDisplayTitle) || item.providerKey == "alibaba-token-plan",
+                           let subtitle = item.companionDisplaySubtitle ?? (item.companionDisplayTitle != item.title ? item.title : nil), !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
@@ -987,17 +990,16 @@ public struct CompanionQuotaRow: View {
                     identity.frame(width: identityWidth, alignment: .leading)
                     summary.frame(maxWidth: .infinity, alignment: .leading)
                     alarmButton
-
                 }
                 .frame(minHeight: 44)
-                .padding(.vertical, 6)
+                .padding(.vertical, 2)
             }
             if item.isExpandable {
                 Button(action: toggleExpanded) {
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 32)
+                        .frame(width: 44, height: 18)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1037,7 +1039,7 @@ public struct CompanionQuotaRow: View {
                         ? CompanionTheme.supporting : .primary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .minimumScaleFactor(0.85)
-                if showSubtitle || item.providerKey == "alibaba-token-plan", let subtitle = item.companionDisplaySubtitle, !subtitle.isEmpty {
+                if showSubtitle || item.providerKey == "alibaba-token-plan", let subtitle = item.companionDisplaySubtitle ?? (item.companionDisplayTitle != item.title ? item.title : nil), !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -1154,7 +1156,7 @@ public struct CompanionMeterView: View {
 
     private var meterPercent: Double? {
         guard !window.isMasked else { return nil }
-        if let pct = window.remainingPercent, pct.isFinite { return pct }
+        if let pct = window.remainingPercent.flatMap({ $0.isFinite ? $0 : nil }) { return pct }
         if caption == "Extra", let left = window.absoluteRemaining, let limit = window.absoluteLimit,
            left.isFinite, limit.isFinite, limit > 0 { return 100 * min(1, max(0, left / limit)) }
         return nil
@@ -1182,25 +1184,25 @@ public struct CompanionMeterView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+        VStack(spacing: 1) {
+            HStack(spacing: 4) {
                 Text(caption)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Spacer(minLength: 2)
+                CompanionUsageBar(
+                    remainingPercent: meterPercent,
+                    elapsedFraction: window.isMasked ? nil : window.elapsedFraction().flatMap { $0.isFinite ? $0 : nil },
+                    height: 9
+                )
+                .frame(minWidth: 14)
                 Text(meterValue)
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
+                    .padding(.horizontal, 3)
                     .background(pacingBackground, in: RoundedRectangle(cornerRadius: 4))
                     .fixedSize()
             }
-            CompanionUsageBar(
-                remainingPercent: meterPercent,
-                elapsedFraction: window.isMasked ? nil : window.elapsedFraction(), height: 9
-            )
             if !window.meterCountdown().isEmpty {
                 Text(window.meterCountdown())
                     .font(.caption.weight(.medium).monospacedDigit())
@@ -1315,7 +1317,7 @@ public struct CompanionUsageBar: View {
                     // stays off the rounded ends, and a halo trimmed to the bar.
                     let markerWidth: CGFloat = 3.0
                     let haloPadding: CGFloat = 1.0
-                    let markerHeight: CGFloat = height + 5
+                    let markerHeight: CGFloat = 18
                     let layout = markerLayout(fraction: CGFloat(frac), totalWidth: totalWidth, markerWidth: markerWidth, haloPadding: haloPadding)
                     let markerX = layout.center
 
