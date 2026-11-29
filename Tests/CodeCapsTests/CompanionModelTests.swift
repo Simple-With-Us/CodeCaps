@@ -8,6 +8,52 @@ import QuotaCore
 /// Mirrors the companion contract used on iOS so behavioral regressions
 /// are caught directly in the standard `swift test` suite.
 final class CompanionModelTests: XCTestCase {
+
+    @MainActor
+    func testPhonePoolFillsOnlyMissingSharedReadings() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func window(_ id: String, reading: Double, date: Date, label: String = "Subscription") -> CompanionWindowItem {
+            CompanionWindowItem(id: id, label: label, cadence: "7d", remainingPercent: reading,
+                                resetAt: now.addingTimeInterval(3_600), reportedAt: date, rawWindowToken: "7d")
+        }
+        func platform(_ key: String, _ windows: [CompanionWindowItem]) -> CompanionQuotaItem {
+            CompanionQuotaItem(id: key, providerKey: key, title: key, subtitle: nil,
+                               remainingPercent: nil, resetAt: nil, isExhausted: false,
+                               isAlarmEnabled: false, windows: windows)
+        }
+        let oldDate = now.addingTimeInterval(-43_200)
+        let direct = window("grok:subscription", reading: 81, date: now)
+        let directXAI = window("xai:subscription", reading: 82, date: now.addingTimeInterval(-60))
+        let old = window("cursor:plan", reading: 22, date: oldDate)
+        let unrelated = window("cursor:account", reading: 60, date: now, label: "Account allowance")
+        let original = [platform("cursor", [old, unrelated]), platform("grok", [direct]), platform("xai", [directXAI])]
+        let result = CompanionQuotaModel.displayPlatforms(original, now: now)
+        let cursor = result.first { $0.id == "cursor" }
+        XCTAssertEqual(cursor?.windows.first?.remainingPercent, 81)
+        XCTAssertEqual(cursor?.windows.first?.source, "grok")
+        XCTAssertTrue(cursor?.windows.contains(unrelated) == true)
+        XCTAssertEqual(result.first { $0.id == "xai" }?.windows, [directXAI])
+        XCTAssertEqual(result.first { $0.id == "grok-bot" }?.windows.first?.remainingPercent, 81)
+        XCTAssertEqual(original.first?.windows.first?.remainingPercent, 22)
+        let noPool = [platform("cursor", [unrelated])]
+        XCTAssertEqual(CompanionQuotaModel.displayPlatforms(noPool, now: now), noPool)
+    }
+
+    @MainActor
+    func testPhoneHistorySeparatesEarlyResetFromOrdinaryResetAndCorrection() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func point(_ offset: TimeInterval, _ remaining: Double, _ reset: TimeInterval) -> CompanionQuotaModel.HistoryPoint {
+            .init(date: start.addingTimeInterval(offset), remaining: remaining,
+                  resetAt: start.addingTimeInterval(reset), window: "7d")
+        }
+        let initial = point(0, 10, 3600)
+        let correction = point(60, 20, 3600)
+        let early = point(120, 95, 7200)
+        let ordinary = point(7300, 100, 14400)
+        XCTAssertEqual(CompanionQuotaModel.unexpectedResets(in: [ordinary, initial, correction, early]).map(\.id), [early.id])
+    }
+
+
     @MainActor
     func testSharedProjectionMatchesActualMacMetersForSanitizedScreenshotRows() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
