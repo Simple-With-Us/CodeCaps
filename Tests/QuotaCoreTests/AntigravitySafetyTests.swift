@@ -117,8 +117,10 @@ final class AntigravitySafetyTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data(#"{"activeAccount": "jay@example.com"}"#.utf8)
             .write(to: directory.appendingPathComponent("config.json"))
+        let tokenPath = AntigravityCredentialStore.accountTokensPath(directory: directory, account: "jay@example.com")
+        try FileManager.default.createDirectory(at: tokenPath.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(#"{"accessToken": "abc", "refreshToken": "r"}"#.utf8)
-            .write(to: AntigravityCredentialStore.accountTokensPath(directory: directory, account: "jay@example.com"))
+            .write(to: tokenPath)
 
         let calls = Locked<Int>(0)
         let runner = LocalQuotaReader.makeAntigravityRunner(homeDirectory: root) { _, arguments, _ in
