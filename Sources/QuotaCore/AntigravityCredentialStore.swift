@@ -52,9 +52,10 @@ public enum AntigravityCredentialStore {
         let path = configDirectory(homeDirectory: homeDirectory)
             .appendingPathComponent("config.json", isDirectory: false).path
         guard let object = readJSONObject(atPath: path) else { return nil }
-        return (object["activeAccount"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .flatMap { $0.isEmpty ? nil : $0 }
+        guard let account = (object["activeAccount"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !account.isEmpty else { return nil }
+        return account
     }
 
     /// The state of the package's saved login for this Mac.
@@ -66,7 +67,7 @@ public enum AntigravityCredentialStore {
     public static func state(homeDirectory: URL) -> State {
         let directory = configDirectory(homeDirectory: homeDirectory)
         if let active = activeAccount(homeDirectory: homeDirectory),
-           let state = state(ofTokensAt: accountTokensPath(directory: directory, account: active)) {
+           let state = state(ofTokensAt: accountTokensPath(directory: directory, account: active).path) {
             return state
         }
         if let state = state(ofTokensAt: directory.appendingPathComponent("tokens.json", isDirectory: false).path) {
