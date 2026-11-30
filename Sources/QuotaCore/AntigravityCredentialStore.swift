@@ -88,10 +88,10 @@ public enum AntigravityCredentialStore {
     }
 
     /// The token file for one account, using the package's own file-name
-    /// rule (every character outside `a-z A-Z 0-9 @ . _ -` becomes `_`).
+    /// rule (every character outside ASCII `a-z A-Z 0-9 @ . _ -` becomes `_`).
     static func accountTokensPath(directory: URL, account: String) -> URL {
         let safe = account.map { character -> Character in
-            character.isLetter || character.isNumber || "@._-".contains(character) ? character : "_"
+            character.isASCII && (character.isLetter || character.isNumber) || "@._-".contains(character) ? character : "_"
         }
         return directory
             .appendingPathComponent("accounts", isDirectory: true)

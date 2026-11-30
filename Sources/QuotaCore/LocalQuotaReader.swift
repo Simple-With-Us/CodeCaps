@@ -159,19 +159,21 @@ public struct LocalQuotaReader: Sendable {
             // CodeCaps cannot see a refresh token, then reread the result.
             // The existing throttle bounds repeated attempts and shares a run.
             try Task.checkCancellation()
-            if candidate == nil,
-               await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) }) {
-                ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
-                file = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
-                access = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
-                keychainRoot = credentialRoot(access)
-                candidate = ClaudeOAuthParser.validOAuth(in: file, now: now())
-                    ?? ClaudeOAuthParser.validOAuth(in: keychainRoot, now: now())
-                renewable = ClaudeOAuthParser.isRenewable(in: file, now: now())
-                    || ClaudeOAuthParser.isRenewable(in: keychainRoot, now: now())
-                // Nothing usable after the renewal:  let the next tick try
-                // again soon instead of waiting out the full interval.
-                if candidate == nil { renewalThrottle.noteFailure(now: now()) }
+            if candidate == nil {
+                let renewed = await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) })
+                if renewed {
+                    ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
+                    file = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
+                    access = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
+                    keychainRoot = credentialRoot(access)
+                    candidate = ClaudeOAuthParser.validOAuth(in: file, now: now())
+                        ?? ClaudeOAuthParser.validOAuth(in: keychainRoot, now: now())
+                    renewable = ClaudeOAuthParser.isRenewable(in: file, now: now())
+                        || ClaudeOAuthParser.isRenewable(in: keychainRoot, now: now())
+                    // Nothing usable after the renewal:  let the next tick try
+                    // again soon instead of waiting out the full interval.
+                    if candidate == nil { renewalThrottle.noteFailure(now: now()) }
+                }
             }
         }
         guard let oauth = candidate, let token = firstString(oauth, ["accessToken", "access_token"]) else {
@@ -268,7 +270,7 @@ public struct LocalQuotaReader: Sendable {
             // The rejected token was not replaced by anything the renewal
             // verified, so let the next tick try again soon instead of
             // waiting out the full interval.
-            if await rotation.accessToken == nil { renewalThrottle.noteFailure(now: now()) }
+            if renewed, await rotation.accessToken == nil { renewalThrottle.noteFailure(now: now()) }
             let state = ClaudeLoginState.resolve(
                 hasUsableCredential: false,
                 access: readableLogin ? .missing : recoveryAccess,
@@ -875,7 +877,8 @@ private func parseClaude(_ root: [String: Any], planType: String?, observedAt: D
 
             let kind = ((item["kind"] as? String) ?? "").lowercased()
             let group = ((item["group"] as? String) ?? kind).lowercased()
-            let isShort = group.contains("session") || group.contains("five") || group.contains("5h")
+            let shortGroups: Set<String> = ["session", "five_hour", "5h"]
+            let isShort = shortGroups.contains(group)
             // A session entry with no reset, in a payload that carried no
             // five-hour window of its own, is a leftover from an account
             // whose five-hour window was removed (the Ultra shape).  It has
