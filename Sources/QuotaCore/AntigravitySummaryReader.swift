@@ -127,34 +127,27 @@ public struct AntigravitySummaryReader: Sendable {
         return (root["response"] as? [String: Any]) ?? root
     }
 
-    private static func cliPath(homeDirectory: URL) -> String? {
-        [homeDirectory.appendingPathComponent(".local/bin/agy").path,
-         "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    private static func makeLocalFetcher(homeDirectory: URL) -> @Sendable () async throws -> Data {
+    /// The Antigravity IDE CLI is sign-in-capable:  when its saved login is
+    /// rejected it drops into an interactive Google sign-in and opens the
+    /// default browser, and a background poll has nowhere to put that flow
+    /// (the same rule the npm reader obeys, and the reason the npm reader
+    /// classifies its candidates before spawning).  It was spawned here on
+    /// every provider-check tick, so the owner saw a browser window every
+    /// three minutes and the flow could never complete — the parent kills
+    /// the child at the deadline, so the sign-in never persisted and the next
+    /// tick opened another window (owner, 2026-11-30).
+    ///
+    /// A background refresh therefore never spawns it.  Antigravity quota
+    /// comes from the passive language-server RPC below, and from the npm
+    /// `antigravity-usage` reader, whose quota subcommand only prints.  If a
+    /// sign-in is genuinely needed, the app says so and the owner runs it.
+    static func makeLocalFetcher(homeDirectory: URL) -> @Sendable () async throws -> Data {
         {
             let deadline = ProcessInfo.processInfo.systemUptime + 20
             func budget(_ maximum: TimeInterval) throws -> TimeInterval {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
                 guard remaining > 0 else { throw SummaryError.unavailable }
                 return min(maximum, remaining)
-            }
-            // /usage is handled by the CLI itself: it neither runs an agent
-            // turn nor spends model quota, and uses the CLI's own sign-in.
-            // Do not require the interactive CLI or IDE to be running.
-            if let path = cliPath(homeDirectory: homeDirectory) {
-                do {
-                    let data = try await BoundedQuotaProcess().run(
-                        path: path, arguments: ["-p", "/usage", "--output-format", "json"],
-                        home: homeDirectory, timeout: try budget(15), maxBytes: 1_048_576)
-                    if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let groups = summaryResponse(root)["groups"] as? [[String: Any]], !groups.isEmpty {
-                        return data
-                    }
-                } catch is CancellationError { throw CancellationError() }
-                catch { /* An older CLI may not support structured /usage. */ }
             }
             let pids = try await BoundedQuotaProcess().run(
                 path: "/usr/bin/pgrep", arguments: ["-f", "language_server|language-server|/agy( |$)"],

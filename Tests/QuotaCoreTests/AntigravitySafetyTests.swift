@@ -89,7 +89,8 @@ final class AntigravitySafetyTests: XCTestCase {
         _ = try installNpmReader(in: root)
         let support = root.appendingPathComponent("Library/Application Support/antigravity-usage")
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: support.appendingPathComponent("tokens.json"))
+        try Data(#"{"accessToken": "abc", "refreshToken": "r"}"#.utf8)
+            .write(to: support.appendingPathComponent("tokens.json"))
 
         let calls = Locked<Int>(0)
         let runner = LocalQuotaReader.makeAntigravityRunner(homeDirectory: root) { path, arguments, home in
@@ -101,6 +102,54 @@ final class AntigravitySafetyTests: XCTestCase {
         }
         _ = try await runner()
         XCTAssertEqual(calls.withLock { $0 }, 1)
+    }
+
+    /// The package writes a signed-in token to the ACTIVE ACCOUNT's file and
+    /// never to the legacy path, so the reader must find it there.  Checking
+    /// only the legacy file made CodeCaps call a signed-in reader signed out
+    /// on every tick, and the owner was told to sign in again minutes after
+    /// signing in (owner, 2026-11-30).
+    func testRunnerSpawnsWithThePerAccountLoginThePackageWrote() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try installNpmReader(in: root)
+        let directory = AntigravityCredentialStore.configDirectory(homeDirectory: root)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"{"activeAccount": "jay@example.com"}"#.utf8)
+            .write(to: directory.appendingPathComponent("config.json"))
+        try Data(#"{"accessToken": "abc", "refreshToken": "r"}"#.utf8)
+            .write(to: AntigravityCredentialStore.accountTokensPath(directory: directory, account: "jay@example.com"))
+
+        let calls = Locked<Int>(0)
+        let runner = LocalQuotaReader.makeAntigravityRunner(homeDirectory: root) { _, arguments, _ in
+            XCTAssertEqual(arguments, ["quota", "--json", "--refresh"])
+            calls.withLock { $0 += 1 }
+            return Data("{\"models\": []}".utf8)
+        }
+        _ = try await runner()
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+    }
+
+    /// A token file the package could not use is no saved login, so nothing
+    /// may be spawned.
+    func testRunnerRefusesAnUnusableTokenFile() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try installNpmReader(in: root)
+        let support = root.appendingPathComponent("Library/Application Support/antigravity-usage")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: support.appendingPathComponent("tokens.json"))
+
+        let runner = LocalQuotaReader.makeAntigravityRunner(homeDirectory: root) { _, _, _ in
+            XCTFail("a token file with no access token means nothing may be spawned")
+            return Data()
+        }
+        do {
+            _ = try await runner()
+            XCTFail("expected an interactiveSignInRequired failure")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("interactiveSignInRequired"), "unexpected error: \(error)")
+        }
     }
 
     func testRunnerRefusesNpmReaderWithoutSavedLogin() async throws {

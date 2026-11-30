@@ -2131,9 +2131,25 @@ func glanceRowStatusText(issue: String?, hasWindows: Bool) -> String {
     if let issue {
         if issue == ClaudeLoginState.idle.issue { return "login idle" }
         if issue.localizedCaseInsensitiveContains("permission") { return "needs permission" }
-        return issue.localizedCaseInsensitiveContains("sign in") ? "not signed in" : "unavailable"
+        // The sign-in wording is spelled both ways:  the Antigravity reader
+        // says "one-time sign-in" and other readers say "sign in".  A row that
+        // needs a sign-in must say so, not "unavailable" (owner, 2026-11-30).
+        let lower = issue.lowercased()
+        let needsSignIn = lower.contains("sign in") || lower.contains("sign-in")
+        return needsSignIn ? "not signed in" : "unavailable"
     }
     return hasWindows ? "not signed in" : "no report"
+}
+
+/// Whether the row may draw the at-cap verdict instead of its status text.
+///
+/// A row with a problem never does:  when the local read failed, the row is
+/// filled with a copy this Mac did not take, so a cap verdict drawn from it
+/// states as fact something the row cannot vouch for.  The status text says
+/// what is wrong instead (owner, 2026-11-30:  the Claude row read "7-day cap
+/// resets in 1d 6h" while the account was at 87%).
+func glanceRowShowsCapVerdict(issue: String?, percent: Double?, isAtCap: Bool) -> Bool {
+    issue == nil && (percent != nil || isAtCap)
 }
 
 /// One platform, one line.  The only compact row type in the app.
@@ -2188,6 +2204,12 @@ struct GlanceRow: View {
         if row.isAtCap && glanceUsableMuseExtra(row.section.windows) != nil {
             return false
         }
+        // A row that has a problem is not a capped row:  the cap verdict came
+        // from a window this Mac did not read itself (a copy adopted into a
+        // row whose own read failed), so greying the row as "capped" hides
+        // the finding that explains it (owner, 2026-11-30:  the Claude row
+        // read "7-day cap resets in 1d 6h" while the account was at 87%).
+        if issue != nil { return isAtRisk }
         return isAtRisk || row.isAtCap
     }
 
@@ -2331,11 +2353,17 @@ struct GlanceRow: View {
         HStack(spacing: 0) {
             nameBlock
             Spacer().frame(width: Metrics.glanceColumnGap)
-            if percent != nil || row.isAtCap {
+            if glanceRowShowsCapVerdict(issue: issue, percent: percent, isAtCap: row.isAtCap) {
                 // Both cadences, always.  The 4-5hr window and the
                 // weekly/monthly window are the two numbers an owner
                 // actually routes on, and hiding the second one behind a
                 // click made the compact row say half the truth.
+                //
+                // A row with an issue never takes this branch:  its meters
+                // are not this Mac's own readings, so a cap verdict drawn
+                // from them would state as fact something the row itself
+                // cannot vouch for.  The status text says what is wrong
+                // instead (owner, 2026-11-30).
                 GlanceMeterColumns(short: meters.short, long: meters.long, now: now,
                                    longGap: weeklyGap, pacingHighlights: pacingHighlights,
                                    atCap: row.atCapWindow)

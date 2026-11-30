@@ -960,6 +960,21 @@ public enum QuotaCapRule {
         }
         let primary = eligible.filter { !windows[$0].isSubModelLimit }
         let pool = primary.isEmpty ? eligible : primary
+        // A per-model allowance may not cap the PLAN when the plan publishes a
+        // window of its own:  the plan's own weekly governs the plan, and a
+        // spent per-model line beside it says nothing about the plan's weekly
+        // (owner, 2026-11-30:  the Claude row read "7-day cap resets in 1d
+        // 6h" while the account was at 87%).  A plan-level window that
+        // carries no reading leaves the plan's state unknown, and unknown is
+        // not a cap.  A provider whose windows are ALL per-model windows
+        // keeps the old rule and is still capped by them.
+        if primary.isEmpty, !pool.isEmpty {
+            let planLevelWindowExists = windows.contains {
+                !$0.isSubModelLimit && !$0.isMasked
+                    && !$0.isSupplementaryVideoQuota && !$0.isScopedPoolAllowance
+            }
+            guard !planLevelWindowExists else { return nil }
+        }
         return pool
             .filter { isAtCap(remainingPercent: windows[$0].remainingPercent) }
             .max { (windows[$0].resetAt ?? .distantPast) < (windows[$1].resetAt ?? .distantPast) }

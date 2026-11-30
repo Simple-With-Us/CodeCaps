@@ -57,24 +57,35 @@ final class AntigravitySummaryReaderTests: XCTestCase {
         XCTAssertEqual(pools.first { $0.id == "antigravity:third-party:weekly" }?.isExhausted, false)
     }
 
-    func testDefaultTransportRunsInstalledCLIQuotaCommand() async throws {
+    /// A background refresh must never spawn the Antigravity IDE CLI.  That
+    /// CLI is sign-in-capable:  when its saved login is rejected it drops into
+    /// an interactive Google sign-in and opens the default browser, and the
+    /// parent kills it at the deadline, so the flow never completes and the
+    /// next tick opens another window.  The owner saw a browser every three
+    /// minutes (owner, 2026-11-30).
+    func testDefaultTransportNeverSpawnsTheSignInCapableIDECLI() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let bin = home.appendingPathComponent(".local/bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let marker = home.appendingPathComponent("agy-was-run")
         let cli = bin.appendingPathComponent("agy")
-        // Fail if the reader invokes an agent prompt or changes the quota-only command.
+        // Record the invocation instead of answering, so the test can see
+        // whether the reader reached for it at all.
         let script = """
         #!/bin/sh
-        [ "$#" = 4 ] && [ "$1" = '-p' ] && [ "$2" = '/usage' ] && [ "$3" = '--output-format' ] && [ "$4" = 'json' ] || exit 1
+        : > '\(marker.path)'
         printf '%s' '\(Self.cliSummary)'
         """
         try Data(script.utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+
         let result = await AntigravitySummaryReader(homeDirectory: home).read()
-        XCTAssertTrue(result.issues.isEmpty)
-        XCTAssertEqual(result.windows.count, 4)
-        XCTAssertEqual(result.windows.first { $0.id.hasSuffix("gemini-5h") }?.remainingPercent ?? -1, 48.74129891395569, accuracy: 0.001)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path),
+                       "a background refresh must never spawn the sign-in-capable Antigravity IDE CLI")
+        // Nothing answered it, so there is no quota and no crash either.
+        XCTAssertTrue(result.windows.isEmpty)
+        XCTAssertNotNil(result.issues["google-antigravity"])
     }
 
     func testFailedCLIEnvelopeCannotSupplyQuota() async {
