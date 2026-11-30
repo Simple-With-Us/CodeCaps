@@ -51,10 +51,8 @@ NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
 if [[ -n "${NOTARY_KEY_PATH:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER_ID:-}" ]]; then
   NOTARY_AUTH=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
 fi
-# Release artifacts are universal.  A build that only runs on the machine that
-# made it is not a release, and an Intel Mac has no Rosetta for arm64 code.
-UNIVERSAL_ARCHS=(arm64 x86_64)
-UNIVERSAL=0
+# Distributed Mac bundles target Apple Silicon. Local development remains host-native.
+ARM64_RELEASE=0
 KEEP_STAGED_APP=0
 
 # Where a stray copy of the app tends to end up.  Only these are searched, so a
@@ -83,7 +81,7 @@ usage: script/build_and_run.sh [mode]
   --dev          build with the .dev bundle identifier into dist/ and launch it
                  beside the installed app, leaving the installed copy alone
   --dev-stop     quit only this checkout's dev process and delete dist/
-  --package      build a universal Release, zip it into dist/ with its SHA-256,
+  --package      build an Apple Silicon Release, zip it into dist/ with its SHA-256,
                  and remove the staged .app afterwards
   --release      --package, then notarize and staple the app, rebuild the zip
                  from the stapled bundle, and build, sign, notarize and staple
@@ -613,16 +611,14 @@ build_and_stage() {
   # version string.
   resolve_versions
   local arch_flags=()
-  if [[ "$UNIVERSAL" == "1" ]]; then
-    local arch
-    for arch in "${UNIVERSAL_ARCHS[@]}"; do arch_flags+=(--arch "$arch"); done
+  if [[ "$ARM64_RELEASE" == "1" ]]; then
+    arch_flags=(--arch arm64)
     if ! swift build --package-path "$PACKAGE_DIR" --configuration "$CONFIGURATION" --jobs "${CODECAPS_BUILD_JOBS:-2}" "${arch_flags[@]}"; then
-      echo "error: the universal build failed; refusing to fall back to this machine's architecture only." >&2
-      echo "error: a single-architecture artifact would not run on every supported Mac and must not be packaged or released." >&2
+      echo "error: the Apple Silicon release build failed; refusing to package a different architecture." >&2
       exit 1
     fi
   fi
-  if [[ "$UNIVERSAL" != "1" ]]; then
+  if [[ "$ARM64_RELEASE" != "1" ]]; then
     swift build --package-path "$PACKAGE_DIR" --configuration "$CONFIGURATION" --jobs "${CODECAPS_BUILD_JOBS:-2}"
   fi
   local build_bin_dir build_binary build_resources
@@ -638,14 +634,11 @@ build_and_stage() {
   chmod +x "$APP_EXECUTABLE"
   embed_frameworks "$build_bin_dir"
   embed_plugins
-  if [[ "$UNIVERSAL" == "1" ]]; then
+  if [[ "$ARM64_RELEASE" == "1" ]]; then
     local archs
     archs="$(/usr/bin/lipo -archs "$APP_EXECUTABLE" 2>/dev/null || true)"
     echo "architectures: $archs"
-    local wanted
-    for wanted in "${UNIVERSAL_ARCHS[@]}"; do
-      [[ " $archs " == *" $wanted "* ]] || { echo "universal build is missing $wanted: $archs" >&2; exit 1; }
-    done
+    [[ "$archs" == arm64 ]] || { echo "error: expected arm64-only Mac release, got: $archs" >&2; exit 1; }
   fi
   build_resources="$(find "$build_bin_dir" -maxdepth 1 -type d \( -name "*_"$PRODUCT_NAME.bundle -o -name "*_"$PRODUCT_NAME.resources \) -print -quit)"
   # A staged app with no resource bundle is a staged app with no brand marks, and
@@ -772,7 +765,7 @@ prune_other_copies() {
 
 package_dist() {
   CONFIGURATION="release"
-  UNIVERSAL=1
+  ARM64_RELEASE=1
   # CFBundleVersion comes from the merge stamp of HEAD; a shallow clone would
   # silently corrupt the build number and strand Sparkle updates.
   if [[ "$(/usr/bin/git -C "$ROOT_DIR" rev-parse --is-shallow-repository 2>/dev/null || echo false)" == "true" ]]; then
