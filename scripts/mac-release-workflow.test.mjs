@@ -273,12 +273,15 @@ test('the Sentry upload keeps the full-scope token away from the installer and r
   assert.match(sentry, /\*:\/\/\*\|\*@\*\)\n[^\n]*looks like a DSN[^\n]*\n\s+exit 1/);
 });
 
-test('universal packaging fails closed and never falls back to one architecture', () => {
+test('Apple Silicon packaging fails closed without an exact arm64 executable and feed item', () => {
   const build = read('script/build_and_run.sh');
-  assert.doesNotMatch(build, /falling back to this machine's architecture/);
-  assert.match(build, /refusing to fall back to this machine's architecture only/);
-  assert.match(build, /universal build is missing \$wanted/);
+  const appcast = read('script/make_appcast.sh');
+  assert.match(build, /arch_flags=\(--arch arm64\)/);
+  assert.match(build, /refusing to package a different architecture/);
   assert.match(build, /lipo -archs/);
+  assert.match(build, /\[\[ "\$archs" == arm64 \]\]/);
+  assert.doesNotMatch(build, /--arch x86_64/);
+  assert.match(appcast, /sparkle:hardwareRequirements>.*arm64/);
 });
 
 test('packaging refuses a shallow clone so CFBundleVersion cannot collapse to 1', () => {
