@@ -129,6 +129,30 @@ final class GlanceRowTests: XCTestCase {
                        "unavailable")
         XCTAssertEqual(glanceRowStatusText(issue: nil, hasWindows: false), "no report")
     }
+
+    /// A reader whose issue says "sign-in" needs a sign-in, and the row must
+    /// say so.  The Antigravity reader spells it with a hyphen, which used to
+    /// read as "unavailable" (owner, 2026-11-30).
+    func testASignInIssueReadsAsNotSignedIn() {
+        XCTAssertEqual(glanceRowStatusText(issue: "Antigravity needs a one-time sign-in.", hasWindows: false),
+                       "not signed in")
+        XCTAssertEqual(glanceRowStatusText(issue: "Antigravity needs a one-time sign in.", hasWindows: false),
+                       "not signed in")
+    }
+
+    /// A row with a problem must not draw the at-cap verdict:  when the local
+    /// read failed, its windows are a copy this Mac did not take, so a cap
+    /// drawn from them claims a plan is spent while the account is not
+    /// (owner, 2026-11-30).
+    func testARowWithAProblemNeverDrawsTheCapVerdict() {
+        XCTAssertFalse(glanceRowShowsCapVerdict(issue: "Claude Code's saved login expired.",
+                                                 percent: nil, isAtCap: true),
+                       "a row with a problem must show the problem, not a cap verdict")
+        XCTAssertTrue(glanceRowShowsCapVerdict(issue: nil, percent: nil, isAtCap: true),
+                      "a row with no problem may still be capped")
+        XCTAssertTrue(glanceRowShowsCapVerdict(issue: nil, percent: 13, isAtCap: false),
+                      "a row with a reading draws its meters")
+    }
 }
 
 // MARK: - Expanded rows show only what the row does not

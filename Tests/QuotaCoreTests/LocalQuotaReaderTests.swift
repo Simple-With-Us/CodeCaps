@@ -45,8 +45,73 @@ final class LocalQuotaReaderTests: XCTestCase {
         XCTAssertFalse(result.issues.values.joined(separator: " ").contains("account-secret"))
     }
 
-    func testRealClaudeCredentialSourceReadsValidData() async throws {
-        // Opt-in only.  This reads the owner's live Claude Code login through
+    /// The modern `limits` entry is the plan's weekly figure; the legacy
+    /// top-level bucket it aliases can disagree with it, and reading the
+    /// legacy one made a Claude row report "7-day cap" while the account was
+    /// at 87% (owner, 2026-11-30).  Every other implementation of this
+    /// endpoint prefers the modern entry.
+    func testTheModernClaudeWeeklyEntryWinsOverTheLegacyBucket() async throws {
+        let root = try makeFixtureHome()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeJSON(["claudeAiOauth": ["accessToken": "claude-secret", "expiresAt": observedAt.addingTimeInterval(3600).timeIntervalSince1970]],
+                      to: root.appendingPathComponent(".claude/.credentials.json"))
+
+        let reader = LocalQuotaReader(
+            homeDirectory: root,
+            now: { self.observedAt },
+            fetchJSON: { request in
+                switch request.url?.host {
+                case "api.anthropic.com":
+                    return Self.httpResponse("""
+                    {"seven_day":{"utilization":100,"resets_at":"2026-09-19T12:00:00Z"},"limits":[{"kind":"weekly_all","group":"weekly","percent":87,"resets_at":"2026-09-19T12:00:00Z"}]}
+                    """)
+                default:
+                    XCTFail("unexpected provider request")
+                    return Self.httpResponse("{}", status: 500)
+                }
+            },
+            runAntigravity: { Data("{}".utf8) }
+        )
+
+        let result = await reader.read()
+        let weekly = result.windows.first { $0.providerKey == "anthropic" && $0.window == "7d" }
+        XCTAssertEqual(weekly?.remainingPercent, 13,
+                       "the plan's weekly must be read from the modern limits entry")
+    }
+
+    /// A leftover session entry with no reset belongs to an account whose
+    /// five-hour window was removed.  It has no countdown to belong to, and
+    /// it would otherwise show as a five-hour meter of 100% that never
+    /// existed.
+    func testAVestigialClaudeSessionEntryWithoutAResetIsSkipped() async throws {
+        let root = try makeFixtureHome()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeJSON(["claudeAiOauth": ["accessToken": "claude-secret", "expiresAt": observedAt.addingTimeInterval(3600).timeIntervalSince1970]],
+                      to: root.appendingPathComponent(".claude/.credentials.json"))
+
+        let reader = LocalQuotaReader(
+            homeDirectory: root,
+            now: { self.observedAt },
+            fetchJSON: { request in
+                switch request.url?.host {
+                case "api.anthropic.com":
+                    return Self.httpResponse("""
+                    {"five_hour":null,"seven_day":{"utilization":60,"resets_at":"2026-09-19T12:00:00Z"},"limits":[{"kind":"session","group":"session","percent":0}]}
+                    """)
+                default:
+                    XCTFail("unexpected provider request")
+                    return Self.httpResponse("{}", status: 500)
+                }
+            },
+            runAntigravity: { Data("{}".utf8) }
+        )
+
+        let result = await reader.read()
+        XCTAssertTrue(result.windows.filter { $0.providerKey == "anthropic" && $0.window == "5h" }.isEmpty,
+                      "a session entry with no reset must not become a five-hour meter")
+    }
+
+    func testRealClaudeCredentialSourceReadsValidData() async throws {        // Opt-in only.  This reads the owner's live Claude Code login through
         // `security`, which a routine `swift test` on their Mac must not do.
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CODECAPS_LIVE_KEYCHAIN_TESTS"] == "1",
                           "Set CODECAPS_LIVE_KEYCHAIN_TESTS=1 to read the live Claude Code Keychain item.")

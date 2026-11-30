@@ -159,16 +159,21 @@ public struct LocalQuotaReader: Sendable {
             // CodeCaps cannot see a refresh token, then reread the result.
             // The existing throttle bounds repeated attempts and shares a run.
             try Task.checkCancellation()
-            if candidate == nil,
-               await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) }) {
-                ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
-                file = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
-                access = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
-                keychainRoot = credentialRoot(access)
-                candidate = ClaudeOAuthParser.validOAuth(in: file, now: now())
-                    ?? ClaudeOAuthParser.validOAuth(in: keychainRoot, now: now())
-                renewable = ClaudeOAuthParser.isRenewable(in: file, now: now())
-                    || ClaudeOAuthParser.isRenewable(in: keychainRoot, now: now())
+            if candidate == nil {
+                let renewed = await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) })
+                if renewed {
+                    ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
+                    file = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
+                    access = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
+                    keychainRoot = credentialRoot(access)
+                    candidate = ClaudeOAuthParser.validOAuth(in: file, now: now())
+                        ?? ClaudeOAuthParser.validOAuth(in: keychainRoot, now: now())
+                    renewable = ClaudeOAuthParser.isRenewable(in: file, now: now())
+                        || ClaudeOAuthParser.isRenewable(in: keychainRoot, now: now())
+                    // Nothing usable after the renewal:  let the next tick try
+                    // again soon instead of waiting out the full interval.
+                    if candidate == nil { renewalThrottle.noteFailure(now: now()) }
+                }
             }
         }
         guard let oauth = candidate, let token = firstString(oauth, ["accessToken", "access_token"]) else {
@@ -262,6 +267,10 @@ public struct LocalQuotaReader: Sendable {
             let recoveryRoot = credentialRoot(recoveryAccess)
             let readableLogin = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()) != nil
                 || ClaudeOAuthParser.validOAuth(in: recoveryRoot, now: now()) != nil
+            // The rejected token was not replaced by anything the renewal
+            // verified, so let the next tick try again soon instead of
+            // waiting out the full interval.
+            if renewed, await rotation.accessToken == nil { renewalThrottle.noteFailure(now: now()) }
             let state = ClaudeLoginState.resolve(
                 hasUsableCredential: false,
                 access: readableLogin ? .missing : recoveryAccess,
@@ -652,7 +661,7 @@ private struct ProviderRead: Sendable {
 private enum LocalReaderError: Error {
     case unavailable, malformed, reauth, interactiveSignInRequired
     var message: String {
-        switch self { case .unavailable: return "Quota source is unavailable."; case .malformed: return "Quota response was unavailable."; case .reauth: return "This account needs you to sign in again."; case .interactiveSignInRequired: return "Antigravity needs a one-time interactive sign-in that CodeCaps will not start in the background. Run `antigravity-usage login` in a terminal (or open Antigravity), and its quota returns on the next refresh." }
+        switch self { case .unavailable: return "Quota source is unavailable."; case .malformed: return "Quota response was unavailable."; case .reauth: return "This account needs you to sign in again."; case .interactiveSignInRequired: return "Antigravity needs a one-time sign-in that CodeCaps will not start for you. Run `antigravity-usage login --no-browser` in a terminal (it prints a link instead of opening a browser; add `--manual` if you prefer to paste the redirect back), and its quota returns on the next refresh. Signing in to the Antigravity app itself uses a different credential and does not satisfy this reader." }
     }
 }
 
@@ -793,6 +802,12 @@ private func claudePlanName(_ oauth: [String: Any]) -> String? {
 private func parseClaude(_ root: [String: Any], planType: String?, observedAt: Date) -> [QuotaWindow] {
     let suffixes = ["opus", "sonnet", "haiku", "fable"]
     var result: [QuotaWindow] = []
+    /// Whether the payload carried a five-hour window of its own.  A `limits`
+    /// session entry with no reset, in a payload that had no five-hour window,
+    /// is a leftover from an account whose five-hour window was removed (the
+    /// Ultra shape):  it has no countdown to belong to, and it would
+    /// otherwise show as a five-hour meter of 100% that never existed.
+    var parsedTopLevelSession = false
     for (key, raw) in root {
         let value = record(raw)
         let utilization = firstNumber(value, ["utilization", "utilization_percent", "utilizationPercent", "used_percent", "usedPercent"])
@@ -815,6 +830,7 @@ private func parseClaude(_ root: [String: Any], planType: String?, observedAt: D
         let resetDate = resetAt.flatMap(parseDate)
         let remaining = direct.map(percentage) ?? utilization.map { 100 - min(100, max(0, $0)) }
         guard let token = claudeToken(base) ?? claudeToken(key) else { continue }
+        if model == nil, token == "5h" { parsedTopLevelSession = true }
         let cadence = QuotaWindowVocabulary.standardCadence(
             windowToken: token,
             label: key,
@@ -859,14 +875,29 @@ private func parseClaude(_ root: [String: Any], planType: String?, observedAt: D
                 }
             }
 
-            let group = ((item["group"] as? String) ?? (item["kind"] as? String) ?? "").lowercased()
-            let isShort = group.contains("session") || group.contains("five") || group.contains("5h")
+            let kind = ((item["kind"] as? String) ?? "").lowercased()
+            let group = ((item["group"] as? String) ?? kind).lowercased()
+            let shortGroups: Set<String> = ["session", "five_hour", "5h"]
+            let isShort = shortGroups.contains(group)
+            // A session entry with no reset, in a payload that carried no
+            // five-hour window of its own, is a leftover from an account
+            // whose five-hour window was removed (the Ultra shape).  It has
+            // no countdown to belong to, and it would otherwise show as a
+            // five-hour meter of 100% that never existed.
+            if isShort, resetAt == nil, !parsedTopLevelSession { continue }
             let token = isShort ? "5h" : "7d"
             let prefix = isShort ? "five_hour" : "seven_day"
             let key = modelSlug.map { "\(prefix)_\($0)" } ?? prefix
 
-            // Only add if not already parsed from top-level keys
-            guard !result.contains(where: { $0.id.hasSuffix(":\(key)") || $0.id == key }) else { continue }
+            // The modern `limits` entry wins over the legacy top-level bucket
+            // it aliases:  every other implementation of this endpoint
+            // prefers it, and the legacy bucket is what this reader used to
+            // take, which is how a plan's real weekly figure could be read
+            // from a vestigial alias instead.
+            if let existing = result.firstIndex(where: { $0.id.hasSuffix(":\(key)") || $0.id == key }) {
+                guard modelSlug == nil else { continue }
+                result.remove(at: existing)
+            }
 
             let cadence = QuotaWindowVocabulary.standardCadence(
                 windowToken: token,
@@ -1251,13 +1282,13 @@ extension LocalQuotaReader {
             "/opt/homebrew/bin/antigravity-usage",
             "/usr/local/bin/antigravity-usage",
         ]
-        // tokens.json is the npm reader's own login store, not a guess:
-        // the installed package (v0.2.9) builds exactly this path from its
-        // config directory (dist/index.js: getConfigDir + "tokens.json").
-        // Without it there is no saved login to refresh, and the remaining
-        // paths reach an interactive sign-in this reader must not start.
-        let tokensPath = homeDirectory
-            .appendingPathComponent("Library/Application Support/antigravity-usage/tokens.json").path
+        // The npm reader's own login store, resolved the way the installed
+        // package (v0.2.9) resolves it: the active account's token file,
+        // then the legacy file.  A modern sign-in writes the PER-ACCOUNT file
+        // and never the legacy one, so asking only about the legacy path made
+        // CodeCaps call a signed-in reader signed out on every tick — the
+        // owner was told to sign in again minutes after signing in, and the
+        // Antigravity rows read "unavailable" (owner, 2026-11-30).
         return {
             var foundCLI = false
             for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
@@ -1266,7 +1297,7 @@ extension LocalQuotaReader {
                 // The npm reader refreshes its own saved tokens silently over
                 // HTTPS.  Without that saved login the only remaining paths
                 // reach an interactive sign-in, so stop before spawning.
-                guard FileManager.default.fileExists(atPath: tokensPath) else {
+                guard AntigravityCredentialStore.state(homeDirectory: homeDirectory).permitsReading else {
                     throw LocalReaderError.interactiveSignInRequired
                 }
                 if let spawn { return try await spawn(path, ["quota", "--json", "--refresh"], homeDirectory) }
@@ -1286,18 +1317,36 @@ public final class ClaudeRenewalThrottle: @unchecked Sendable {
     public static let shared = ClaudeRenewalThrottle()
 
     public let minimumInterval: TimeInterval
+    /// How soon a FAILED attempt may be tried again.  A refusal is not a
+    /// reason to park the row for the full interval:  the owner was left
+    /// looking at a Claude row with no quota for fifteen minutes after one
+    /// bad attempt, and the plan's own state was never the problem
+    /// (owner, 2026-11-30).
+    public let failureInterval: TimeInterval
     private let lock = NSLock()
     private var lastAttempt: Date?
+    private var lastAttemptFailed = false
     private var inFlight: Task<Void, Never>?
 
-    public init(minimumInterval: TimeInterval = 15 * 60) {
+    public init(minimumInterval: TimeInterval = 15 * 60, failureInterval: TimeInterval = 60) {
         self.minimumInterval = minimumInterval
+        self.failureInterval = failureInterval
+    }
+
+    /// Records that the attempt just run did not renew anything, so the next
+    /// caller may try again after `failureInterval` instead of waiting out
+    /// the full interval.
+    func noteFailure(now: Date) {
+        lock.lock()
+        lastAttemptFailed = true
+        lock.unlock()
     }
 
     /// Runs `action` unless an attempt started less than `minimumInterval`
     /// ago.  A caller that arrives while an attempt is running waits for it.
     /// Returns whether a renewal ran (or was joined), so the caller knows a
-    /// re-read can be worthwhile.  Failed attempts count toward the interval.
+    /// re-read can be worthwhile.  Failed attempts count toward the interval,
+    /// but only for `failureInterval`.
     func perform(now: Date, action: @escaping @Sendable () async -> Void) async -> Bool {
         let task: Task<Void, Never>
         var isOwner = false
@@ -1307,12 +1356,14 @@ public final class ClaudeRenewalThrottle: @unchecked Sendable {
         } else {
             if let last = lastAttempt {
                 let elapsed = now.timeIntervalSince(last)
-                if elapsed >= 0, elapsed < minimumInterval {
+                let interval = lastAttemptFailed ? failureInterval : minimumInterval
+                if elapsed >= 0, elapsed < interval {
                     lock.unlock()
                     return false
                 }
             }
             lastAttempt = now
+            lastAttemptFailed = false
             let created = Task { await action() }
             inFlight = created
             task = created

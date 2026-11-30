@@ -73,6 +73,32 @@ final class QuotaCapRuleTests: XCTestCase {
         XCTAssertEqual(QuotaCapRule.bindingWindow(in: windows)?.id, "spent")
     }
 
+    // MARK: - A per-model allowance may not cap the plan
+
+    /// Owner 2026-11-30: the Claude row read "7-day cap resets in 1d 6h"
+    /// while the account was at 87%.  The row carried a spent per-model
+    /// weekly beside the plan's own weekly, which carried no reading, so the
+    /// spent line was believed and the plan was called capped.
+    func testAPerModelAllowanceMayNotCapAPlanThatPublishesItsOwnWindow() {
+        let windows = [
+            // The plan's own weekly: it exists, but this Mac has no reading
+            // for it, so the plan's state is unknown.
+            facts(id: "seven_day", percent: nil),
+            facts(id: "seven_day_fable", percent: 0, isSubModelLimit: true),
+        ]
+        XCTAssertNil(QuotaCapRule.bindingWindow(in: windows),
+                     "a per-model allowance must not cap a plan whose own window has no reading")
+    }
+
+    /// A provider whose windows are ALL per-model windows keeps the old rule:
+    /// its plan is capped by them.
+    func testAPlanWithOnlyPerModelWindowsIsStillCappedByThem() {
+        let windows = [
+            facts(id: "seven_day_fable", percent: 0, isSubModelLimit: true),
+        ]
+        XCTAssertEqual(QuotaCapRule.bindingWindow(in: windows)?.id, "seven_day_fable")
+    }
+
     // MARK: - The reading decides
 
     func testAReadingOfZeroIsTheCap() {
