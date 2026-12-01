@@ -886,6 +886,10 @@ extension QuotaPlatformSection {
             return detail
         }
         if via == "antigravity" { return "Antigravity subscription" }
+        // "Token Plan" in full, in the same subtitle style as "Gemini"
+        // under Antigravity:  the plan's long name ("Alibaba Token Plan")
+        // in this slot only truncated (owner 2026-12-01).
+        if providerKey == "alibaba-token-plan" { return "Token Plan" }
         if let plan = automaticPlanName { return plan }
         return nil
     }
