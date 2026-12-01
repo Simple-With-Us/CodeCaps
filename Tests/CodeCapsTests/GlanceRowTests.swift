@@ -355,6 +355,24 @@ final class GlanceExpandedLineTests: XCTestCase {
         XCTAssertTrue(glanceExpandedLines(for: masked, now: now).isEmpty)
     }
 
+    func testAntigravityMissingPoolWeeksDoNotOpenEmptyDropdowns() throws {
+        let section = try XCTUnwrap(QuotaResponse(generatedAt: "", windows: [
+            window("gemini-short", provider: "google-antigravity",
+                   label: "Gemini Models · 5-hour", token: "5h", remaining: 100, model: "gemini"),
+            window("third-party-short", provider: "google-antigravity",
+                   label: "Third-Party Models · 5-hour", token: "5h", remaining: 100, model: "third-party"),
+        ]).platformSections(now: now).first { $0.providerKey == "google-antigravity" })
+        let rows = DisplaySection.rows(for: section, now: now)
+        XCTAssertEqual(Set(rows.compactMap(\.poolKey)), ["gemini", "third-party"])
+        for row in rows {
+            let pair = glanceMeterPair(for: row, now: now)
+            XCTAssertEqual(pair.short?.remainingPercent, 100)
+            XCTAssertNil(pair.long)
+            XCTAssertTrue(glanceExpandedLines(for: row, now: now).isEmpty)
+            XCTAssertEqual(antigravityWeeklyGap(for: row, now: now), "no weekly reading reported")
+        }
+    }
+
     func testAntigravityGeminiWithArgonPutsArgonInExpandedLinesAndKeepsPrimaryHeadlineMeters() {
         let gemini5h = window("antigravity:gemini:5h", provider: "google-antigravity", label: "Gemini Models · 5-hour", token: "5h", remaining: 99, resetIn: 5 * 3_600)
         let geminiWeekly = window("antigravity:gemini:weekly", provider: "google-antigravity", label: "Gemini Models · 7-day", token: "7d", remaining: 76, resetIn: 6 * 86_400)
@@ -1192,53 +1210,51 @@ final class GlanceMeterTests: XCTestCase {
         XCTAssertNil(windowNoDuration.elapsedFraction(now: now))
     }
 
-    // MARK: Fleet weekly gap
+    // MARK: Antigravity weekly gap
 
-    func testFleetAntigravityNamesAMissingWeeklyReading() {
+    func testAntigravityNamesAMissingWeeklyReading() {
         let row = antigravityRow([
             makeWindow(id: "5h", label: "Gemini · 5-hour", token: "5h", remaining: 100,
                        resetIn: 4 * 3_600, provider: "google-antigravity"),
         ])
-        XCTAssertEqual(fleetWeeklyGap(for: row, origin: .fleet, now: now), "no weekly reading reported")
-        XCTAssertNil(fleetWeeklyGap(for: row, origin: .local, now: now),
-                     "a local row keeps the blank second column")
+        XCTAssertEqual(antigravityWeeklyGap(for: row, now: now), "no weekly reading reported")
     }
 
-    func testFleetAntigravityWithBothCadencesHasNoGap() {
+    func testAntigravityWithBothCadencesHasNoGap() {
         let row = antigravityRow([
             makeWindow(id: "5h", label: "Gemini · 5-hour", token: "5h", remaining: 100,
                        resetIn: 4 * 3_600, provider: "google-antigravity"),
             makeWindow(id: "weekly", label: "Gemini · Weekly", token: "weekly", remaining: 40,
                        resetIn: 3 * 86_400, provider: "google-antigravity"),
         ])
-        XCTAssertNil(fleetWeeklyGap(for: row, origin: .fleet, now: now))
+        XCTAssertNil(antigravityWeeklyGap(for: row, now: now))
     }
 
-    func testFleetAntigravityWeeklyAloneHasNoGap() {
+    func testAntigravityWeeklyAloneHasNoGap() {
         // The one weekly meter sits in the first column.  That is the reading,
         // not a missing one.
         let row = antigravityRow([
             makeWindow(id: "weekly", label: "Gemini · Weekly", token: "weekly", remaining: 40,
                        resetIn: 3 * 86_400, provider: "google-antigravity"),
         ])
-        XCTAssertNil(fleetWeeklyGap(for: row, origin: .fleet, now: now))
+        XCTAssertNil(antigravityWeeklyGap(for: row, now: now))
     }
 
-    func testFleetAntigravityNamesAMaskedWeekly() {
+    func testAntigravityNamesAMaskedWeekly() {
         let row = antigravityRow([
             makeWindow(id: "5h", label: "Gemini · 5-hour", token: "5h", remaining: 100,
                        resetIn: 4 * 3_600, provider: "google-antigravity"),
             makeWindow(id: "weekly", label: "Gemini · Weekly", token: "weekly", remaining: 0,
                        resetIn: 3 * 86_400, provider: "google-antigravity"),
         ], masked: ["weekly"])
-        XCTAssertEqual(fleetWeeklyGap(for: row, origin: .fleet, now: now), AntigravityDisplay.maskedCaption)
+        XCTAssertEqual(antigravityWeeklyGap(for: row, now: now), AntigravityDisplay.maskedCaption)
     }
 
     func testASingleMeterProviderDoesNotClaimAMissingWeekly() {
         let row = makeRow([
             makeWindow(id: "grokbot", label: "Grok Bot weekly", token: "weekly", remaining: 40),
         ])
-        XCTAssertNil(fleetWeeklyGap(for: row, origin: .fleet, now: now))
+        XCTAssertNil(antigravityWeeklyGap(for: row, now: now))
     }
 
     /// A Cursor-shaped row:  the shared pool's weekly allowance, a dead copy of
