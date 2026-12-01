@@ -219,9 +219,18 @@ public struct AntigravitySummaryReader: Sendable {
                 } catch is CancellationError { throw CancellationError() }
                 catch { /* An older CLI may not support structured /usage. */ }
             }
-            let pids = try await BoundedQuotaProcess().run(
-                path: "/usr/bin/pgrep", arguments: ["-f", "language_server|language-server|exa.language_server_pb|--csrf_token|/agy( |$)"],
-                home: homeDirectory, timeout: try budget(2), maxBytes: 16_384)
+            // pgrep exits 1 when nothing matched, which is not a failure:
+            // there is simply no running Antigravity to ask.  Treating that
+            // as an error ended the search before the sign-in request below
+            // could be reported, so the owner was told "unavailable" instead
+            // of what he actually had to do.
+            var pids = Data()
+            do {
+                pids = try await BoundedQuotaProcess().run(
+                    path: "/usr/bin/pgrep", arguments: ["-f", "language_server|language-server|exa.language_server_pb|--csrf_token|/agy( |$)"],
+                    home: homeDirectory, timeout: try budget(2), maxBytes: 16_384)
+            } catch is CancellationError { throw CancellationError() }
+            catch { pids = Data() }
             var candidates = 0
             for line in String(decoding: pids, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
                 try Task.checkCancellation()
