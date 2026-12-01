@@ -3905,6 +3905,14 @@ final class MonitorModel: ObservableObject {
             windows.removeAll { $0.canonicalProviderKey == "google-antigravity" }
             windows += summary.windows
             issues["google-antigravity"] = nil
+        } else if issues["google-antigravity"] == nil,
+                  let summaryIssue = summary.issues["google-antigravity"],
+                  AntigravitySummaryReader.wantsSignIn {
+            // The grouped reader is the only one that reads the weekly pool,
+            // and it asked for a sign-in only the owner can finish.  Nothing
+            // else brings that reading back, so its words are the useful ones
+            // -- but only when the per-model reader has nothing to say.
+            issues["google-antigravity"] = summaryIssue
         }
         result = LocalQuotaResult(windows: windows, issues: issues,
                                   consentNeeded: result.consentNeeded)
