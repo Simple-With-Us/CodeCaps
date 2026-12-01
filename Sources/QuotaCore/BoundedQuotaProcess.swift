@@ -35,7 +35,7 @@ final class BoundedQuotaProcess: @unchecked Sendable {
     }
 
     private var isCancelled: Bool {
-        lock.lock(); defer { lock.unlock(); return cancelled }
+        lock.lock(); defer { lock.unlock() }; return cancelled
     }
 
     private func runBlocking(path: String, arguments: [String], home: URL,
