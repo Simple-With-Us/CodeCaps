@@ -119,6 +119,11 @@ final class AntigravitySummaryReaderTests: XCTestCase {
     /// A sign-in the CLI asks for is the owner's to finish.  It is reported
     /// rather than started, and the CLI is not asked again, so a missing
     /// sign-in is one message instead of a request every three minutes.
+    ///
+    /// The CLI ends by failing, not by answering:  that is how a helper that
+    /// wants a sign-in behaves, and the words it left behind are the whole
+    /// answer.  A run that threw its output away would respawn the CLI on
+    /// every refresh (both review bots found that).
     func testASignInRequestIsReportedAndTheCLIIsNotAskedAgain() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -129,6 +134,7 @@ final class AntigravitySummaryReaderTests: XCTestCase {
         #!/bin/sh
         echo run >> '\(runs.path)'
         echo 'Please sign in to Google to continue.' >&2
+        exit 1
         """
         try Data(script.utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)

@@ -6,11 +6,28 @@ final class BoundedQuotaProcess: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
 
+    /// What a helper said and how it ended.
+    ///
+    /// The output is kept whatever the ending was.  A helper that has to
+    /// sign in says so and then exits non-zero, or waits for a browser that
+    /// never opens, and the caller has to be able to read what it said:
+    /// CodeCaps reads it to recognise a sign-in request (owner, 2026-11-30:
+    /// a browser window every three minutes).
+    struct Outcome {
+        let stdout: Data
+        let stderr: Data
+        let exitStatus: Int32
+        let timedOut: Bool
+    }
+
     func run(path: String, arguments: [String], home: URL, timeout: TimeInterval = 30,
              maxBytes: Int = 262_144, environment: [String: String] = [:]) async throws -> Data {
-        try await runCapturingStandardError(path: path, arguments: arguments, home: home,
-                                            timeout: timeout, maxBytes: maxBytes,
-                                            environment: environment).stdout
+        let outcome = try await runReportingOutcome(path: path, arguments: arguments, home: home,
+                                                    timeout: timeout, maxBytes: maxBytes,
+                                                    environment: environment)
+        if outcome.timedOut { throw Failure.timedOut }
+        guard outcome.exitStatus == 0 else { throw Failure.unavailable }
+        return outcome.stdout
     }
 
     /// Runs the helper and keeps its standard error as well as its standard
@@ -20,12 +37,27 @@ final class BoundedQuotaProcess: @unchecked Sendable {
     func runCapturingStandardError(path: String, arguments: [String], home: URL, timeout: TimeInterval = 30,
                                    maxBytes: Int = 262_144,
                                    environment: [String: String] = [:]) async throws -> (stdout: Data, stderr: Data) {
+        let outcome = try await runReportingOutcome(path: path, arguments: arguments, home: home,
+                                                    timeout: timeout, maxBytes: maxBytes,
+                                                    environment: environment)
+        if outcome.timedOut { throw Failure.timedOut }
+        guard outcome.exitStatus == 0 else { throw Failure.unavailable }
+        return (stdout: outcome.stdout, stderr: outcome.stderr)
+    }
+
+    /// Runs the helper and reports what it said and how it ended, whatever
+    /// that was.  A non-zero exit and a timeout are reported rather than
+    /// thrown, because the words a helper left behind are often the whole
+    /// answer:  a helper that wants a sign-in says so before it gives up.
+    func runReportingOutcome(path: String, arguments: [String], home: URL, timeout: TimeInterval = 30,
+                             maxBytes: Int = 262_144,
+                             environment: [String: String] = [:]) async throws -> Outcome {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
                     continuation.resume(with: Result {
-                        try self.runBlocking(path: path, arguments: arguments, home: home, timeout: timeout,
-                                             maxBytes: maxBytes, environment: environment)
+                        try self.runCollecting(path: path, arguments: arguments, home: home, timeout: timeout,
+                                               maxBytes: maxBytes, environment: environment)
                     })
                 }
             }
@@ -38,9 +70,9 @@ final class BoundedQuotaProcess: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return cancelled
     }
 
-    private func runBlocking(path: String, arguments: [String], home: URL,
-                             timeout: TimeInterval, maxBytes: Int,
-                             environment: [String: String]) throws -> (stdout: Data, stderr: Data) {
+    private func runCollecting(path: String, arguments: [String], home: URL,
+                                timeout: TimeInterval, maxBytes: Int,
+                                environment: [String: String]) throws -> Outcome {
         guard !isCancelled else { throw CancellationError() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -71,10 +103,11 @@ final class BoundedQuotaProcess: @unchecked Sendable {
         var data = Data()
         var errorData = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
+        var timedOut = false
         do {
             while true {
                 if isCancelled { throw CancellationError() }
-                if ProcessInfo.processInfo.systemUptime >= deadline { throw Failure.timedOut }
+                if ProcessInfo.processInfo.systemUptime >= deadline { timedOut = true; break }
                 let count = Darwin.read(descriptor, &buffer, buffer.count)
                 if count > 0 {
                     guard data.count + count <= maxBytes else { throw Failure.tooLarge }
@@ -96,19 +129,27 @@ final class BoundedQuotaProcess: @unchecked Sendable {
                 if !process.isRunning { break }
                 Thread.sleep(forTimeInterval: 0.03)
             }
-            guard process.terminationStatus == 0 else { throw Failure.unavailable }
-            return (stdout: data, stderr: errorData)
+            // A helper that is still running has no termination status yet,
+            // so the status is read only when it ended on its own.
+            var status: Int32 = -1
+            if timedOut { stop(process) } else { status = process.terminationStatus }
+            return Outcome(stdout: data, stderr: errorData, exitStatus: status, timedOut: timedOut)
         } catch {
-            if process.isRunning {
-                process.terminate()
-                let stopDeadline = ProcessInfo.processInfo.systemUptime + 0.5
-                while process.isRunning && ProcessInfo.processInfo.systemUptime < stopDeadline {
-                    Thread.sleep(forTimeInterval: 0.02)
-                }
-                if process.isRunning { _ = Darwin.kill(process.processIdentifier, SIGKILL) }
-            }
+            stop(process)
             throw error
         }
+    }
+
+    /// Stops a helper that is still running, so a timeout leaves nothing
+    /// behind.
+    private func stop(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        let stopDeadline = ProcessInfo.processInfo.systemUptime + 0.5
+        while process.isRunning && ProcessInfo.processInfo.systemUptime < stopDeadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if process.isRunning { _ = Darwin.kill(process.processIdentifier, SIGKILL) }
     }
 
     private enum Failure: Error { case timedOut, tooLarge, unavailable }

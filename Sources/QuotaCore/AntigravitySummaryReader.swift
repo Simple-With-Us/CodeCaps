@@ -199,22 +199,24 @@ public struct AntigravitySummaryReader: Sendable {
                 do {
                     let guardResult = try AntigravityBrowserGuard.stubbedPath(base: standardPath(homeDirectory: homeDirectory))
                     defer { guardResult.cleanup() }
-                    let result = try await BoundedQuotaProcess().runCapturingStandardError(
+                    let outcome = try await BoundedQuotaProcess().runReportingOutcome(
                         path: path, arguments: ["-p", "/usage", "--output-format", "json"],
                         home: homeDirectory, timeout: try budget(12), maxBytes: 1_048_576,
                         environment: AntigravityBrowserGuard.environment(path: guardResult.path))
-                    let spoken = String(decoding: result.stdout + result.stderr, as: UTF8.self)
-                    if AntigravityBrowserGuard.mentionsSignIn(spoken) {
-                        // The helper wants an interactive sign-in.  It is the
-                        // owner's to finish, and a background refresh never
-                        // starts one, so record the request and stop asking.
-                        // The running IDE below may still answer, so the
-                        // search continues rather than stopping here.
+                    if let root = try? JSONSerialization.jsonObject(with: outcome.stdout) as? [String: Any],
+                       let groups = summaryResponse(root)["groups"] as? [[String: Any]], !groups.isEmpty {
+                        return outcome.stdout
+                    }
+                    // It did not answer.  If it asked for a sign-in, that is
+                    // the owner's to finish:  record the request (so it is
+                    // asked once, not on every refresh) and say so, rather
+                    // than reporting the platform as unavailable.  A helper
+                    // that hung is the same case:  with the browser blocked
+                    // it waits for a sign-in that can never arrive.
+                    let spoken = String(decoding: outcome.stdout + outcome.stderr, as: UTF8.self)
+                    if outcome.timedOut || AntigravityBrowserGuard.mentionsSignIn(spoken) {
                         signInBackoff.noteSignInAsked(now: Date())
                         signInAsked = true
-                    } else if let root = try JSONSerialization.jsonObject(with: result.stdout) as? [String: Any],
-                              let groups = summaryResponse(root)["groups"] as? [[String: Any]], !groups.isEmpty {
-                        return result.stdout
                     }
                 } catch is CancellationError { throw CancellationError() }
                 catch { /* An older CLI may not support structured /usage. */ }

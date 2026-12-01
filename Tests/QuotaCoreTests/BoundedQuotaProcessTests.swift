@@ -51,5 +51,26 @@ final class BoundedQuotaProcessTests: XCTestCase {
         XCTAssertEqual(String(data: result.stdout, encoding: .utf8), "/stubbed/usr/bin/true")
     }
 
+    /// A helper that ends by failing still says what it said:  the words a
+    /// helper leaves behind are often the whole answer (a helper that wants a
+    /// sign-in says so and then fails).
+    func testAFailedHelperStillReportsWhatItSaid() async throws {
+        let outcome = try await BoundedQuotaProcess().runReportingOutcome(
+            path: "/bin/sh", arguments: ["-c", "printf 'sign in please' >&2; exit 3"], home: temporaryHome)
+        XCTAssertEqual(outcome.exitStatus, 3)
+        XCTAssertFalse(outcome.timedOut)
+        XCTAssertEqual(String(data: outcome.stderr, encoding: .utf8), "sign in please")
+    }
+
+    /// A helper that hangs is stopped at the deadline, and what it managed to
+    /// say is kept.
+    func testAHelperThatHangsIsStoppedAndItsWordsAreKept() async throws {
+        let outcome = try await BoundedQuotaProcess().runReportingOutcome(
+            path: "/bin/sh", arguments: ["-c", "printf 'sign in please' >&2; exec sleep 30"],
+            home: temporaryHome, timeout: 0.3)
+        XCTAssertTrue(outcome.timedOut)
+        XCTAssertEqual(String(data: outcome.stderr, encoding: .utf8), "sign in please")
+    }
+
     private var temporaryHome: URL { FileManager.default.temporaryDirectory }
 }
