@@ -985,6 +985,19 @@ public struct CompanionQuotaRow: View {
                     summary
                 }
                 .padding(.vertical, 10)
+                .overlay(alignment: .bottomTrailing) {
+                    if item.isExpandable {
+                        Button(action: toggleExpanded) {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isExpanded ? "Collapse quota windows" : "Expand quota windows")
+                    }
+                }
             } else {
                 HStack(spacing: 8) {
                     identity.frame(width: identityWidth, alignment: .leading)
@@ -992,19 +1005,22 @@ public struct CompanionQuotaRow: View {
                     alarmButton
                 }
                 .frame(minHeight: 44)
-                .padding(.vertical, 2)
-            }
-            if item.isExpandable {
-                Button(action: toggleExpanded) {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 18)
-                        .contentShape(Rectangle())
+                .padding(.vertical, 4)
+                // The disclosure chevron rides on the row as an overlay, so
+                // it never adds vertical space of its own (owner 2026-12-01).
+                .overlay(alignment: .bottomTrailing) {
+                    if item.isExpandable {
+                        Button(action: toggleExpanded) {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isExpanded ? "Collapse quota windows" : "Expand quota windows")
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? "Collapse quota windows" : "Expand quota windows")
-                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             if isExpanded && item.isExpandable {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1039,11 +1055,12 @@ public struct CompanionQuotaRow: View {
                         ? CompanionTheme.supporting : .primary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .minimumScaleFactor(0.85)
-                if showSubtitle || item.providerKey == "alibaba-token-plan", let subtitle = item.companionDisplaySubtitle ?? (item.companionDisplayTitle != item.title ? item.title : nil), !subtitle.isEmpty {
+                if showSubtitle || item.providerKey.lowercased().contains("alibaba"), let subtitle = item.companionDisplaySubtitle ?? (item.companionDisplayTitle != item.title ? item.title : nil), !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .minimumScaleFactor(0.85)
                 }
             }
 
@@ -1098,10 +1115,15 @@ public struct CompanionQuotaRow: View {
         } else {
             let first = item.cardShortWindow(scope: .allSources)?.window ?? windows.first
             let second = item.cardLongWindow(scope: .allSources)?.window
-            VStack(spacing: 6) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 10) { primaryMeters(first, second) }
+            VStack(spacing: 4) {
+                if dynamicTypeSize.isAccessibilitySize {
                     VStack(spacing: 7) { primaryMeters(first, second) }
+                } else {
+                    // Two fixed slots of equal width:  every meter on every
+                    // row starts and ends at the same x, and a row with one
+                    // meter leaves the second slot blank, the way the Mac's
+                    // fixed meter columns do (owner 2026-12-01).
+                    HStack(alignment: .top, spacing: 10) { primaryMeters(first, second) }
                 }
                 if let extraAllowance, extraAllowance.id != first?.id, extraAllowance.id != second?.id {
                     extraMeter(extraAllowance)
@@ -1129,17 +1151,33 @@ public struct CompanionQuotaRow: View {
 
     @ViewBuilder private func primaryMeters(_ first: CompanionWindowItem?, _ second: CompanionWindowItem?) -> some View {
         if let first {
-            CompanionMeterView(caption: first.id == extraAllowance?.id ? "Extra" : first.caption, window: first)
-                .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? nil : 79)
+            meter(for: first)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? nil : .infinity, alignment: .leading)
         }
         if let second, second.id != first?.id {
-            CompanionMeterView(caption: second.id == extraAllowance?.id ? "Extra" : second.caption, window: second)
-                .frame(minWidth: dynamicTypeSize.isAccessibilitySize ? nil : 79)
+            meter(for: second)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? nil : .infinity, alignment: .leading)
+        } else if first != nil, !dynamicTypeSize.isAccessibilitySize {
+            // One meter only:  the second slot stays blank at the same
+            // width, so the lone bar keeps the shared alignment grid.
+            Spacer(minLength: 0)
         }
     }
 
+    /// One meter, with the Muse Assist extra allowance in its Mac form:
+    /// a "+" where the window label goes and "extra" where the remaining
+    /// time would go, never a "Limit" caption or a "-" placeholder
+    /// (owner 2026-12-01).
+    private func meter(for window: CompanionWindowItem) -> CompanionMeterView {
+        let isExtra = window.id == extraAllowance?.id
+            || QuotaWindowVocabulary.isMuseAssistExtra(providerKey: item.providerKey,
+                windowToken: window.rawWindowToken, label: window.label, resetAt: window.resetAt)
+        return CompanionMeterView(caption: isExtra ? "+" : window.caption,
+                                  window: window, isExtraAllowance: isExtra)
+    }
+
     private func extraMeter(_ window: CompanionWindowItem) -> some View {
-        CompanionMeterView(caption: "Extra", window: window)
+        CompanionMeterView(caption: "+", window: window, isExtraAllowance: true)
     }
 }
 
@@ -1148,11 +1186,22 @@ public struct CompanionQuotaRow: View {
 public struct CompanionMeterView: View {
     public let caption: String
     public let window: CompanionWindowItem
+    /// The Muse Assist extra allowance:  its caption slot carries "+"
+    /// and its countdown slot carries "extra", so it never shows the "-"
+    /// placeholder a window with no reset clock otherwise gets.
+    public var isExtraAllowance: Bool = false
 
-    public init(caption: String, window: CompanionWindowItem) {
+    public init(caption: String, window: CompanionWindowItem, isExtraAllowance: Bool = false) {
         self.caption = caption
         self.window = window
+        self.isExtraAllowance = isExtraAllowance
     }
+
+    /// A reading the shared freshness rule calls stale is an error, not a
+    /// number:  the meter shows the error in place of the bar and the
+    /// percentage, so an old figure is never presented as current
+    /// (owner 2026-12-01).
+    private var isStaleError: Bool { window.staleReadingCue() != nil }
 
     private var meterPercent: Double? {
         guard !window.isMasked else { return nil }
@@ -1186,40 +1235,57 @@ public struct CompanionMeterView: View {
     public var body: some View {
         VStack(spacing: 1) {
             HStack(spacing: 4) {
+                // The window label and the percentage share one font size
+                // and sit in fixed-width slots, so the bar between them
+                // starts and ends at the same x on every meter
+                // (owner 2026-12-01).
                 Text(caption)
-                    .font(.caption.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                CompanionUsageBar(
-                    remainingPercent: meterPercent,
-                    elapsedFraction: window.isMasked ? nil : window.elapsedFraction().flatMap { $0.isFinite ? $0 : nil },
-                    height: 9
-                )
-                .frame(minWidth: 14)
-                Text(meterValue)
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 3)
-                    .background(pacingBackground, in: RoundedRectangle(cornerRadius: 4))
-                    .fixedSize()
+                    .frame(width: 30, alignment: .leading)
+                if isStaleError {
+                    Text("Error")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CompanionTheme.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    CompanionUsageBar(
+                        remainingPercent: meterPercent,
+                        elapsedFraction: window.isMasked ? nil : window.elapsedFraction().flatMap { $0.isFinite ? $0 : nil },
+                        height: 9
+                    )
+                    .frame(minWidth: 14)
+                    Text(meterValue)
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 3)
+                        .background(pacingBackground, in: RoundedRectangle(cornerRadius: 4))
+                        .frame(width: 58, alignment: .center)
+                }
             }
-            if !window.meterCountdown().isEmpty {
+            if isExtraAllowance {
+                Text("extra")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(CompanionTheme.supporting)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            } else if !isStaleError, !window.meterCountdown().isEmpty {
                 Text(window.meterCountdown())
                     .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(CompanionTheme.supporting)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
             }
-            if let cue = window.staleReadingCue() {
-                Text(cue)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(CompanionTheme.warning)
-                    .multilineTextAlignment(.center)
-            }
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(caption), \(meterValue) remaining, resets in \(window.meterCountdown())\(window.staleReadingCue().map { ", \($0)" } ?? "")")
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        if isStaleError { return "\(caption), error, the reading is stale" }
+        if isExtraAllowance { return "Extra, \(meterValue) remaining" }
+        return "\(caption), \(meterValue) remaining, resets in \(window.meterCountdown())"
     }
 }
 
@@ -1321,21 +1387,25 @@ public struct CompanionUsageBar: View {
                     let layout = markerLayout(fraction: CGFloat(frac), totalWidth: totalWidth, markerWidth: markerWidth, haloPadding: haloPadding)
                     let markerX = layout.center
 
+                    // The marker sits shifted up, so more of the line
+                    // rides above the bar than below it (owner 2026-12-01).
+                    let markerY = geo.size.height / 2 - 2.5
+
                     // Halo
                     Rectangle()
                         .fill(pacingMarkerHaloColor)
                         .frame(width: layout.haloEnd - layout.haloStart, height: markerHeight + haloPadding * 2)
-                        .position(x: (layout.haloStart + layout.haloEnd) / 2, y: geo.size.height / 2)
+                        .position(x: (layout.haloStart + layout.haloEnd) / 2, y: markerY)
 
                     // Line
                     Rectangle()
                         .fill(pacingMarkerColor)
                         .frame(width: markerWidth, height: markerHeight)
-                        .position(x: markerX, y: geo.size.height / 2)
+                        .position(x: markerX, y: markerY)
                 }
             }
         }
-        .frame(height: max(height, 20))
+        .frame(height: max(height, 17))
     }
 }
 
