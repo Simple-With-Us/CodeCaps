@@ -148,8 +148,6 @@ final class AntigravitySummaryReaderTests: XCTestCase {
         XCTAssertEqual(count, 1, "a sign-in is asked for once, not on every refresh")
     }
 
-    }
-
     func testFailedCLIEnvelopeCannotSupplyQuota() async {
         let reader = AntigravitySummaryReader(fetchSummary: {
             Data(Self.cliSummary.replacingOccurrences(of: "SUCCESS", with: "ERROR").utf8)
