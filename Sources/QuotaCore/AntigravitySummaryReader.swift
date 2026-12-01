@@ -6,14 +6,23 @@ public struct AntigravitySummaryReader: Sendable {
     private let now: @Sendable () -> Date
     private let fetchSummary: @Sendable () async throws -> Data
 
+    /// Whether the Antigravity IDE CLI asked for a sign-in that is still
+    /// unanswered.  The weekly pool is only in the grouped reading, so this
+    /// is what the app says when that reading is missing for want of a
+    /// sign-in -- and it is the owner's to finish.
+    public static var wantsSignIn: Bool {
+        AntigravitySignInBackoff.shared.wantsSignIn(now: Date())
+    }
+
     public init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         now: @escaping @Sendable () -> Date = { Date() },
-        fetchSummary: (@Sendable () async throws -> Data)? = nil
+        fetchSummary: (@Sendable () async throws -> Data)? = nil,
+        signInBackoff: AntigravitySignInBackoff = .shared
     ) {
         let home = homeDirectory.standardizedFileURL
         self.now = now
-        self.fetchSummary = fetchSummary ?? Self.makeLocalFetcher(homeDirectory: home)
+        self.fetchSummary = fetchSummary ?? Self.makeLocalFetcher(homeDirectory: home, signInBackoff: signInBackoff)
     }
 
     public func read() async -> LocalQuotaResult {
@@ -104,6 +113,9 @@ public struct AntigravitySummaryReader: Sendable {
             return LocalQuotaResult(windows: windows)
         } catch is CancellationError { return LocalQuotaResult(issues: ["google-antigravity": "Antigravity quota refresh was cancelled."]) }
         catch SummaryError.tooLarge { return LocalQuotaResult(issues: ["google-antigravity": "Antigravity quota response is too large."]) }
+        catch SummaryError.signInRequired {
+            return LocalQuotaResult(issues: ["google-antigravity": "Antigravity needs a one-time sign-in for its weekly quota.  Run `agy -p /usage` in a terminal to finish it;  CodeCaps will not open a browser for you."])
+        }
         catch { return LocalQuotaResult(issues: ["google-antigravity": "Antigravity grouped quota is unavailable."]) }
     }
 
@@ -114,6 +126,19 @@ public struct AntigravitySummaryReader: Sendable {
         if id.hasSuffix("-5h") { return "5h" }
         if id.hasSuffix("-weekly") { return "weekly" }
         return nil
+    }
+
+    /// The Antigravity IDE CLI, in the places the fleet installs it.
+    static func cliPath(homeDirectory: URL) -> String? {
+        [homeDirectory.appendingPathComponent(".local/bin/agy").path,
+         homeDirectory.appendingPathComponent(".antigravity/bin/agy").path,
+         "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// The PATH a helper runs under, before the browser stub is prepended.
+    static func standardPath(homeDirectory: URL) -> String {
+        "\(homeDirectory.path)/.gbu/bin:\(homeDirectory.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     }
 
     /// Print-mode slash commands return their structured payload under
@@ -128,20 +153,32 @@ public struct AntigravitySummaryReader: Sendable {
     }
 
     /// The Antigravity IDE CLI is sign-in-capable:  when its saved login is
-    /// rejected it drops into an interactive Google sign-in and opens the
-    /// default browser, and a background poll has nowhere to put that flow
-    /// (the same rule the npm reader obeys, and the reason the npm reader
-    /// classifies its candidates before spawning).  It was spawned here on
-    /// every provider-check tick, so the owner saw a browser window every
-    /// three minutes and the flow could never complete — the parent kills
-    /// the child at the deadline, so the sign-in never persisted and the next
-    /// tick opened another window (owner, 2026-11-30).
+    /// missing or rejected it drops into an interactive Google sign-in and
+    /// opens the default browser, and a background poll has nowhere to put
+    /// that flow (the same rule the npm reader obeys, and the reason the npm
+    /// reader classifies its candidates before spawning).  Spawned here on
+    /// every provider-check tick, it opened a browser window every three
+    /// minutes and the flow could never complete — the parent kills the child
+    /// at the deadline, so the sign-in never persisted and the next tick
+    /// opened another window (owner, 2026-11-30).
     ///
-    /// A background refresh therefore never spawns it.  Antigravity quota
-    /// comes from the passive language-server RPC below, and from the npm
-    /// `antigravity-usage` reader, whose quota subcommand only prints.  If a
-    /// sign-in is genuinely needed, the app says so and the owner runs it.
-    static func makeLocalFetcher(homeDirectory: URL) -> @Sendable () async throws -> Data {
+    /// Two things changed with that bug:
+    ///
+    /// - The CLI runs under `AntigravityBrowserGuard`, so a sign-in attempt
+    ///   can print its URL but can never open a window on the owner's screen.
+    ///   It is the protection the npm reader gets from
+    ///   `antigravity-usage login --no-browser`.
+    /// - A sign-in the helper asks for is reported, not started:  the words it
+    ///   spoke are read back and the helper is not asked again for an hour
+    ///   (see `AntigravitySignInBackoff`), so a missing sign-in is one honest
+    ///   message rather than a nag every three minutes.
+    ///
+    /// The CLI is still the route that reads the weekly pool:  the npm reader
+    /// reports one figure per model and names no period at all, so the weekly
+    /// window the owner reads as "7d" exists only here, and in the running
+    /// IDE's own language server below.
+    static func makeLocalFetcher(homeDirectory: URL,
+                                 signInBackoff: AntigravitySignInBackoff = .shared) -> @Sendable () async throws -> Data {
         {
             let deadline = ProcessInfo.processInfo.systemUptime + 20
             func budget(_ maximum: TimeInterval) throws -> TimeInterval {
@@ -149,8 +186,41 @@ public struct AntigravitySummaryReader: Sendable {
                 guard remaining > 0 else { throw SummaryError.unavailable }
                 return min(maximum, remaining)
             }
+            // /usage is handled by the CLI itself: it neither runs an agent
+            // turn nor spends model quota, and uses the CLI's own sign-in.
+            // Do not require the interactive CLI or IDE to be running.
+            //
+            // A sign-in that was asked for and is still unanswered explains
+            // the gap better than "unavailable", and it is the owner's to
+            // finish -- so the reading keeps saying so until it is done.
+            var signInAsked = signInBackoff.wantsSignIn(now: Date())
+            if let path = cliPath(homeDirectory: homeDirectory),
+               signInBackoff.mayProbe(now: Date()) {
+                do {
+                    let guardResult = try AntigravityBrowserGuard.stubbedPath(base: standardPath(homeDirectory: homeDirectory))
+                    defer { guardResult.cleanup() }
+                    let result = try await BoundedQuotaProcess().runCapturingStandardError(
+                        path: path, arguments: ["-p", "/usage", "--output-format", "json"],
+                        home: homeDirectory, timeout: try budget(12), maxBytes: 1_048_576,
+                        environment: AntigravityBrowserGuard.environment(path: guardResult.path))
+                    let spoken = String(decoding: result.stdout + result.stderr, as: UTF8.self)
+                    if AntigravityBrowserGuard.mentionsSignIn(spoken) {
+                        // The helper wants an interactive sign-in.  It is the
+                        // owner's to finish, and a background refresh never
+                        // starts one, so record the request and stop asking.
+                        // The running IDE below may still answer, so the
+                        // search continues rather than stopping here.
+                        signInBackoff.noteSignInAsked(now: Date())
+                        signInAsked = true
+                    } else if let root = try JSONSerialization.jsonObject(with: result.stdout) as? [String: Any],
+                              let groups = summaryResponse(root)["groups"] as? [[String: Any]], !groups.isEmpty {
+                        return result.stdout
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { /* An older CLI may not support structured /usage. */ }
+            }
             let pids = try await BoundedQuotaProcess().run(
-                path: "/usr/bin/pgrep", arguments: ["-f", "language_server|language-server|/agy( |$)"],
+                path: "/usr/bin/pgrep", arguments: ["-f", "language_server|language-server|exa.language_server_pb|--csrf_token|/agy( |$)"],
                 home: homeDirectory, timeout: try budget(2), maxBytes: 16_384)
             var candidates = 0
             for line in String(decoding: pids, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
@@ -170,13 +240,18 @@ public struct AntigravitySummaryReader: Sendable {
                 guard (cli && csrf.isEmpty) || validHeader(csrf) else { continue }
                 candidates += 1
                 var ports: [Int] = []
+                // The ports the process names for itself come first:  the
+                // listening sockets of an IDE process are many, and the two
+                // attempts this candidate gets would otherwise be spent on
+                // the wrong one.  The npm `antigravity-usage` reader reads
+                // the same server and prefers the named port the same way.
+                for name in ["--extension_server_port", "--https_server_port"] {
+                    if let port = argument(command, names: [name]).flatMap(Int.init), !ports.contains(port) { ports.append(port) }
+                }
                 if let lsof = try? await BoundedQuotaProcess().run(
                     path: "/usr/sbin/lsof", arguments: ["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", "\(pid)", "-Fn"],
                     home: homeDirectory, timeout: try budget(2), maxBytes: 16_384) {
-                    ports = lsofPorts(String(decoding: lsof, as: UTF8.self))
-                }
-                for name in ["--https_server_port", "--extension_server_port"] {
-                    if let port = argument(command, names: [name]).flatMap(Int.init), !ports.contains(port) { ports.append(port) }
+                    for port in lsofPorts(String(decoding: lsof, as: UTF8.self)) where !ports.contains(port) { ports.append(port) }
                 }
                 // Audit fix #5: at most two attempts per candidate, and a
                 // 4xx (or a 2xx with no groups) is the process answering -
@@ -189,6 +264,10 @@ public struct AntigravitySummaryReader: Sendable {
                     return data
                 }
             }
+            // Nothing answered.  A helper that asked for a sign-in explains
+            // the gap better than "unavailable", because it is the owner's
+            // to finish and nothing else will bring the weekly reading back.
+            if signInAsked { throw SummaryError.signInRequired }
             throw SummaryError.unavailable
         }
     }
@@ -235,7 +314,13 @@ public struct AntigravitySummaryReader: Sendable {
                 let url = URL(string: "\(scheme)://127.0.0.1:\(port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary")!
                 var request = URLRequest(url: url)
                 request.httpMethod = "POST"
-                request.httpBody = Data("{}".utf8)
+                // The Connect RPC server names its caller, and the npm
+                // `antigravity-usage` reader sends the same metadata with
+                // every request to the same service (dist/index.js,
+                // ConnectClient.request).  A request without it was refused,
+                // so the language-server route never answered and the weekly
+                // reading came only from the CLI.
+                request.httpBody = Data(#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#.utf8)
                 request.timeoutInterval = min(3, deadline - ProcessInfo.processInfo.systemUptime)
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -265,7 +350,7 @@ public struct AntigravitySummaryReader: Sendable {
         case transport
     }
 
-    private enum SummaryError: Error { case unavailable, tooLarge, malformed }
+    private enum SummaryError: Error { case unavailable, tooLarge, malformed, signInRequired }
 }
 
 private func summaryString(_ record: [String: Any], keys: [String]) -> String? {

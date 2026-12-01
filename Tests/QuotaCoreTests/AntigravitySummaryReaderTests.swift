@@ -57,35 +57,97 @@ final class AntigravitySummaryReaderTests: XCTestCase {
         XCTAssertEqual(pools.first { $0.id == "antigravity:third-party:weekly" }?.isExhausted, false)
     }
 
-    /// A background refresh must never spawn the Antigravity IDE CLI.  That
-    /// CLI is sign-in-capable:  when its saved login is rejected it drops into
-    /// an interactive Google sign-in and opens the default browser, and the
-    /// parent kills it at the deadline, so the flow never completes and the
-    /// next tick opens another window.  The owner saw a browser every three
-    /// minutes (owner, 2026-11-30).
-    func testDefaultTransportNeverSpawnsTheSignInCapableIDECLI() async throws {
+    /// The Antigravity IDE CLI is the only route that reads the weekly pool:
+    /// the npm `antigravity-usage` reader reports one figure per model and
+    /// names no period at all, so the "7d" window the owner reads exists only
+    /// here and in the running IDE's language server.  It is therefore spawned
+    /// again -- but it can never open a browser:  the owner saw a window every
+    /// three minutes because the CLI dropped into an interactive sign-in, the
+    /// parent killed it at the deadline, and the sign-in never persisted
+    /// (owner, 2026-11-30).
+    func testTheIDECLICannotOpenABrowser() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
-        let bin = home.appendingPathComponent(".local/bin")
-        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let marker = home.appendingPathComponent("agy-was-run")
-        let cli = bin.appendingPathComponent("agy")
-        // Record the invocation instead of answering, so the test can see
-        // whether the reader reached for it at all.
+        let record = home.appendingPathComponent("environment.txt")
+        let cli = home.appendingPathComponent(".local/bin/agy")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Record the environment the CLI ran under, so the test can see
+        // whether it could have reached the system's `open`.
         let script = """
         #!/bin/sh
-        : > '\(marker.path)'
+        printf 'PATH=%s\\nBROWSER=%s\\nOPEN=%s\\n' "$PATH" "$BROWSER" "$(command -v open)" > '\(record.path)'
+        printf '%s' '\(Self.cliSummary)'
+        """
+        try Data(script.utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+
+        _ = await AntigravitySummaryReader(homeDirectory: home).read()
+        let recorded = try String(contentsOf: record, encoding: .utf8)
+        func value(_ key: String) -> String? {
+            recorded.split(separator: "\n")
+                .first { $0.hasPrefix("\(key)=") }
+                .map { String($0.dropFirst(key.count + 1)) }
+        }
+        let open = try XCTUnwrap(value("OPEN"), "the CLI must have run")
+        XCTAssertNotEqual(open, "/usr/bin/open",
+                          "the CLI must not be able to open a sign-in page in a browser")
+        XCTAssertTrue(open.hasSuffix("/open"), "the stub replaces `open` instead of removing it")
+        XCTAssertEqual(value("BROWSER"), "/usr/bin/true")
+    }
+
+    /// The weekly pool comes back with the CLI in place.
+    func testTheIDECLIRestoresTheWeeklyPool() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cli = home.appendingPathComponent(".local/bin/agy")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
         printf '%s' '\(Self.cliSummary)'
         """
         try Data(script.utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
 
         let result = await AntigravitySummaryReader(homeDirectory: home).read()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path),
-                       "a background refresh must never spawn the sign-in-capable Antigravity IDE CLI")
-        // Nothing answered it, so there is no quota and no crash either.
+        XCTAssertTrue(result.issues.isEmpty, "the CLI answered, so there is nothing to report")
+        let pools = AntigravityQuotaGroups.normalize(result.windows)
+        XCTAssertNotNil(pools.first { $0.id == "antigravity:gemini:weekly" },
+                        "the weekly pool is the reading the owner is missing")
+        XCTAssertNotNil(pools.first { $0.id == "antigravity:gemini:5h" })
+    }
+
+    /// A sign-in the CLI asks for is the owner's to finish.  It is reported
+    /// rather than started, and the CLI is not asked again, so a missing
+    /// sign-in is one message instead of a request every three minutes.
+    func testASignInRequestIsReportedAndTheCLIIsNotAskedAgain() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let runs = home.appendingPathComponent("runs.txt")
+        let cli = home.appendingPathComponent(".local/bin/agy")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        echo run >> '\(runs.path)'
+        echo 'Please sign in to Google to continue.' >&2
+        """
+        try Data(script.utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+
+        let backoff = AntigravitySignInBackoff(interval: 3_600)
+        let reader = AntigravitySummaryReader(homeDirectory: home, signInBackoff: backoff)
+        let result = await reader.read()
         XCTAssertTrue(result.windows.isEmpty)
-        XCTAssertNotNil(result.issues["google-antigravity"])
+        let issue = try XCTUnwrap(result.issues["google-antigravity"])
+        XCTAssertTrue(issue.contains("sign-in"), "the issue must name the sign-in: \(issue)")
+        XCTAssertTrue(issue.contains("agy"), "the issue must name the command that finishes it: \(issue)")
+
+        let again = await reader.read()
+        XCTAssertNotNil(again.issues["google-antigravity"])
+        let count = try String(contentsOf: runs, encoding: .utf8)
+            .split(separator: "\n").count
+        XCTAssertEqual(count, 1, "a sign-in is asked for once, not on every refresh")
+    }
+
     }
 
     func testFailedCLIEnvelopeCannotSupplyQuota() async {
