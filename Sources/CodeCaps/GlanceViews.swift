@@ -1369,27 +1369,28 @@ func glanceMeterPair(for row: DisplaySection, now: Date) -> GlanceMeterPair {
     return GlanceMeterPair(short: short, long: long)
 }
 
-/// Why a fleet Antigravity row has a five-hour meter and a blank weekly
-/// column.  Nil when the weekly reading is already on screen, when the row
-/// is not a fleet Antigravity row, or when some other meter already fills
-/// the second column.
-///
-/// A pulled Antigravity window can arrive with only the short pool.  The
-/// second column used to stay blank, which reads as "this pool has no weekly
-/// cap" rather than "the payload did not include one".  The string is the
-/// reason, so the row can say it.
-func fleetWeeklyGap(for row: DisplaySection, origin: QuotaOrigin, now: Date) -> String? {
-    guard origin == .fleet, row.providerKey == AntigravityDisplay.providerKey else { return nil }
+/// Explain a missing weekly pool reading in the headline, never as an
+/// empty extra meter. Both From Mac and All Sources can lack weekly data.
+func antigravityWeeklyGap(for row: DisplaySection, now: Date) -> String? {
+    guard row.providerKey == AntigravityDisplay.providerKey else { return nil }
     let pair = glanceMeterPair(for: row, now: now)
-    let shown = [pair.short, pair.long].compactMap { $0 }
-    if shown.contains(where: reportsWeeklyCadence) { return nil }
-    guard pair.long == nil else { return nil }
-    let weekly = row.section.windows.filter(reportsWeeklyCadence)
-    if weekly.isEmpty { return "no weekly reading reported" }
+    guard let short = pair.short, !reportsWeeklyCadence(short), pair.long == nil else { return nil }
+    let weekly = row.section.windows.filter { reportsWeeklyCadence($0) && !$0.window.isSubModelLimit }
+    if weekly.isEmpty || weekly.allSatisfy({ isEmptyAntigravityPoolWeek($0, in: row) }) {
+        return "no weekly reading reported"
+    }
     if weekly.allSatisfy({ row.isMasked($0) }) { return AntigravityDisplay.maskedCaption }
     if weekly.allSatisfy({ $0.remainingPercent == nil }) { return "weekly reading was not measurable" }
     if weekly.allSatisfy({ !$0.isFresh }) { return "weekly reading is stale" }
     return "no weekly reading reported"
+}
+
+/// Normalization inserts an empty weekly bucket when a pool never sent one.
+/// A reset-only reading, a cap signal, or a per-model limit isn't that bucket.
+private func isEmptyAntigravityPoolWeek(_ snapshot: QuotaWindowSnapshot, in row: DisplaySection) -> Bool {
+    guard row.providerKey == AntigravityDisplay.providerKey, let pool = row.poolKey else { return false }
+    return snapshot.window.id == "antigravity:\(pool):weekly"
+        && !snapshot.window.hasReading && snapshot.resetAt == nil && !snapshot.window.isExhausted
 }
 
 /// A weekly Antigravity cap, whether the reader set a cadence token the
@@ -1881,7 +1882,7 @@ struct GlanceMeterColumns: View {
     let short: QuotaWindowSnapshot?
     let long: QuotaWindowSnapshot?
     let now: Date
-    /// Shown in the empty long column when a fleet row has no weekly meter.
+    /// Shown in the empty long column when a pool has no weekly meter.
     /// A nil gap leaves that column blank, which is what a one-meter provider
     /// (Grok Bot's weekly, in the first column) still wants.
     var longGap: String? = nil
@@ -2000,6 +2001,7 @@ func glanceExpandedLines(for row: DisplaySection, now: Date) -> [GlanceMeterLine
                 cadenceToken: $0.window.window, quotaUnit: $0.window.quotaUnit)
     })
     for snapshot in drawable where !shown.contains(snapshot.window.id) {
+        if isEmptyAntigravityPoolWeek(snapshot, in: row) { continue }
         if let known = holders[key(snapshot)],
            !known.contains(where: { source($0) == source(snapshot) }),
            known.contains(where: { glanceSameAllowance($0, snapshot) }) { continue }
@@ -2244,9 +2246,9 @@ struct GlanceRow: View {
         section.planCostRenewalDetail(customInfo: customInfo)
     }
 
-    /// The long column's explanation when this fleet row has no weekly meter.
+    /// The long column's explanation when this pool has no weekly meter.
     private var weeklyGap: String? {
-        fleetWeeklyGap(for: row, origin: origin, now: now)
+        antigravityWeeklyGap(for: row, now: now)
     }
 
     private var attribution: String? {
