@@ -152,6 +152,23 @@ final class QuotaWindowPairingTests: XCTestCase {
         XCTAssertNil(pair.long, "the row has one live meter, so the second slot stays empty")
     }
 
+    /// Owner 2026-12-01:  MiniMax showed its 5h bar on the phone but not
+    /// its 7d bar, while the Mac showed both.  The weekly reaches the phone
+    /// as a fleet copy whose period can end while the five-hour interval
+    /// beside it stays live;  the row-wide live filter dropped the weekly
+    /// from both slots.  A non-live long reading fills the long slot when
+    /// no live long candidate exists and the first slot holds a short
+    /// meter, because then it is a different allowance, not a copy of the
+    /// meter already shown.
+    func testADeadWeeklyFillsTheLongSlotBesideALiveShortWindow() {
+        let pair = QuotaWindowPairing.meterPair([
+            candidate("5h", percent: 83, isShort: true),
+            candidate("7d", percent: 41, isShort: false, live: false),
+        ])
+        XCTAssertEqual(pair.short?.id, "5h")
+        XCTAssertEqual(pair.long?.id, "7d")
+    }
+
     /// A provider with nothing live still shows its dead reading rather than
     /// going blank, so the owner can see what the last known state was.
     func testADeadReadingStillFillsTheRowWhenNothingElseIsLive() {

@@ -1942,13 +1942,15 @@ struct GlanceMeterColumns: View {
             GlanceMeter(snapshot: snapshot, now: now, pacingHighlights: pacingHighlights)
                 .frame(width: Metrics.glanceMeterWidth, alignment: .leading)
         } else if let gap, !gap.isEmpty {
+            // Centered in the empty column, not left-aligned inside the
+            // right half (owner 2026-12-01).
             Text(gap)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.leading)
+                .multilineTextAlignment(.center)
                 .lineLimit(3)
                 .minimumScaleFactor(0.85)
-                .frame(width: Metrics.glanceMeterWidth, alignment: .leading)
+                .frame(width: Metrics.glanceMeterWidth, alignment: .center)
                 .accessibilityLabel(gap)
         } else {
             Spacer().frame(width: Metrics.glanceMeterWidth)
