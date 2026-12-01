@@ -1206,14 +1206,14 @@ public struct CompanionMeterView: View {
     private var meterPercent: Double? {
         guard !window.isMasked else { return nil }
         if let pct = window.remainingPercent.flatMap({ $0.isFinite ? $0 : nil }) { return pct }
-        if caption == "Extra", let left = window.absoluteRemaining, let limit = window.absoluteLimit,
+        if isExtraAllowance, let left = window.absoluteRemaining, let limit = window.absoluteLimit,
            left.isFinite, limit.isFinite, limit > 0 { return 100 * min(1, max(0, left / limit)) }
         return nil
     }
 
     private var meterValue: String {
         if let pct = meterPercent { return "\(Int(min(100, max(0, pct)).rounded()))%" }
-        if caption == "Extra", !window.isMasked, let left = window.absoluteRemaining, left.isFinite {
+        if isExtraAllowance, !window.isMasked, let left = window.absoluteRemaining, left.isFinite {
             return left.formatted(.number.precision(.fractionLength(0...1)))
         }
         return window.displayPercent
