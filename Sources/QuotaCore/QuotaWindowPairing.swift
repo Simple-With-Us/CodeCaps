@@ -101,6 +101,14 @@ public enum QuotaWindowPairing {
         // so it may fill a row that has nothing live left, but it must never
         // displace a live reading:  the stale 14% beside the pool's live 50%
         // is what put two wrong meters on the Cursor row (owner 2026-11-09).
+        //
+        // The fallback is per slot, not per row:  a slot with no live
+        // candidate of its own may still be filled by a non-live reading of
+        // that slot's cadence.  MiniMax's weekly reaches the phone as a fleet
+        // copy whose period can end while the five-hour interval beside it
+        // stays live;  a row-wide live filter dropped the weekly from both
+        // slots and the phone showed one bar where the Mac, reading its own
+        // live copies, showed two (owner 2026-12-01).
         let live = eligible.filter { $0.isLive && hasInformation($0) }
         let selectable = live.isEmpty ? eligible : live
 
@@ -120,8 +128,21 @@ public enum QuotaWindowPairing {
             guard let isSameMeter else { return true }
             return !isSameMeter(candidate, short)
         }
-        let long = nearestToCap(longPool.filter(distinct).filter(hasInformation))
+        var long = nearestToCap(longPool.filter(distinct).filter(hasInformation))
             ?? nearestToCap(selectable.filter(distinct).filter(hasInformation))
+        if long == nil, short.isShort {
+            // No live candidate for the long slot, and the first slot holds
+            // a short-cadence meter, so a non-live long reading is a
+            // different allowance's last known state, not a second copy of
+            // the meter already shown:  it fills its own slot rather than
+            // leaving the row one bar short.  It can only fill an empty
+            // slot, never displace a live one.  (When the first slot itself
+            // holds a long-cadence meter, a non-live long candidate is a
+            // copy of that same meter and the slot stays empty, per the
+            // Cursor case above.)
+            let deadLongPool = eligible.filter { !$0.isShort }
+            long = nearestToCap(deadLongPool.filter(distinct).filter(hasInformation))
+        }
         return (short, long)
     }
 }
