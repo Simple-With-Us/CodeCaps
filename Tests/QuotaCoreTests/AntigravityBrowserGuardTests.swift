@@ -75,5 +75,20 @@ final class AntigravityBrowserGuardTests: XCTestCase {
         XCTAssertFalse(backoff.wantsSignIn(now: now.addingTimeInterval(3_601)))
     }
 
+    /// A helper that merely could not answer is left alone briefly, but it
+    /// is not a sign-in request:  the owner would run a sign-in that was
+    /// never asked for.
+    func testAnUnansweredHelperIsLeftAloneBrieflyWithoutAskingForASignIn() {
+        let backoff = AntigravitySignInBackoff(interval: 3_600, unansweredInterval: 300)
+        let now = Date(timeIntervalSince1970: 1_000)
+        backoff.noteUnanswered(now: now)
+        XCTAssertFalse(backoff.mayProbe(now: now.addingTimeInterval(60)),
+                       "a helper that just failed is not asked again straight away")
+        XCTAssertFalse(backoff.wantsSignIn(now: now.addingTimeInterval(60)),
+                       "a failure is not a sign-in request")
+        XCTAssertTrue(backoff.mayProbe(now: now.addingTimeInterval(301)),
+                      "the helper is asked again after a few minutes")
+    }
+
     private static let quotaSummary = #"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.27}]}]}}}"#
 }

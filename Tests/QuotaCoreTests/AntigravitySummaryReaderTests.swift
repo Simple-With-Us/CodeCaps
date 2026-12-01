@@ -154,6 +154,37 @@ final class AntigravitySummaryReaderTests: XCTestCase {
         XCTAssertEqual(count, 1, "a sign-in is asked for once, not on every refresh")
     }
 
+    /// A helper that fails without asking for a sign-in is a transient
+    /// failure, not a sign-in request:  the owner is not told to run a
+    /// sign-in that was never asked for.  It is still left alone for a few
+    /// minutes, so a slow or broken helper is not respawned every tick.
+    func testAFailedHelperWithoutASignInRequestIsNotReportedAsOne() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let runs = home.appendingPathComponent("runs.txt")
+        let cli = home.appendingPathComponent(".local/bin/agy")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        echo run >> '\(runs.path)'
+        exit 3
+        """
+        try Data(script.utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+
+        let backoff = AntigravitySignInBackoff(interval: 3_600, unansweredInterval: 300)
+        let reader = AntigravitySummaryReader(homeDirectory: home, signInBackoff: backoff)
+        let result = await reader.read()
+        XCTAssertTrue(result.windows.isEmpty)
+        let issue = try XCTUnwrap(result.issues["google-antigravity"])
+        XCTAssertFalse(issue.contains("sign-in"), "a failure is not a sign-in request: \(issue)")
+
+        _ = await reader.read()
+        let count = try String(contentsOf: runs, encoding: .utf8)
+            .split(separator: "\n").count
+        XCTAssertEqual(count, 1, "a helper that just failed is left alone for a few minutes")
+    }
+
     func testFailedCLIEnvelopeCannotSupplyQuota() async {
         let reader = AntigravitySummaryReader(fetchSummary: {
             Data(Self.cliSummary.replacingOccurrences(of: "SUCCESS", with: "ERROR").utf8)

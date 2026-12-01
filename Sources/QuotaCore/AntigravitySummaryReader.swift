@@ -210,13 +210,19 @@ public struct AntigravitySummaryReader: Sendable {
                     // It did not answer.  If it asked for a sign-in, that is
                     // the owner's to finish:  record the request (so it is
                     // asked once, not on every refresh) and say so, rather
-                    // than reporting the platform as unavailable.  A helper
-                    // that hung is the same case:  with the browser blocked
-                    // it waits for a sign-in that can never arrive.
+                    // than reporting the platform as unavailable.
                     let spoken = String(decoding: outcome.stdout + outcome.stderr, as: UTF8.self)
-                    if outcome.timedOut || AntigravityBrowserGuard.mentionsSignIn(spoken) {
+                    if AntigravityBrowserGuard.mentionsSignIn(spoken) {
                         signInBackoff.noteSignInAsked(now: Date())
                         signInAsked = true
+                    } else if outcome.timedOut || outcome.exitStatus != 0 {
+                        // It could not answer this time.  That is a transient
+                        // failure, not a sign-in request, so it is not
+                        // reported as one -- the owner would run a sign-in
+                        // that was never asked for.  The helper is still left
+                        // alone for a few minutes, so a slow or broken one is
+                        // not respawned on every three-minute tick.
+                        signInBackoff.noteUnanswered(now: Date())
                     }
                 } catch is CancellationError { throw CancellationError() }
                 catch { /* An older CLI may not support structured /usage. */ }
