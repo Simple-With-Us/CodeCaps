@@ -1095,8 +1095,8 @@ final class CompanionModelTests: XCTestCase {
             "CompanionUsageBar must use a 3.0pt marker width for clear mobile legibility"
         )
         XCTAssertTrue(
-            source.contains("frame(height: max(height, 20))"),
-            "CompanionUsageBar container must allocate 20pt frame so markers are never clipped"
+            source.contains("frame(height: max(height, 17))"),
+            "CompanionUsageBar container must allocate the 17pt frame that fits the upward-shifted marker (owner 2026-12-01)"
         )
         XCTAssertTrue(
             source.contains(".frame(width: 44, height: 44)"),
