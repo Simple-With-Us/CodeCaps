@@ -472,13 +472,16 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
     public let deadCopyObservedAt: Date?
 
     public var companionDisplayTitle: String {
-        if providerKey == "alibaba-token-plan" { return "Alibaba" }
+        if providerKey.lowercased().contains("alibaba") { return "Alibaba" }
         if providerKey == "github-copilot" || providerKey == "copilot" { return "Copilot" }
         return title
     }
 
     public var companionDisplaySubtitle: String? {
-        providerKey == "alibaba-token-plan" ? "Token Plan" : subtitle
+        // "Token Plan" in full, in the same subtitle style as "Gemini"
+        // under Antigravity:  the plan's long name ("Alibaba Token Plan")
+        // in this slot only truncated (owner 2026-12-01).
+        providerKey.lowercased().contains("alibaba") ? "Token Plan" : subtitle
     }
 
     public var providerDetailRows: [CompanionProviderDetailRow] {
