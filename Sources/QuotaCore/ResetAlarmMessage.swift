@@ -7,6 +7,24 @@ import Foundation
 /// `ResetAlarmEvent` and `sentenceGap`, so the iOS targets compile this file
 /// directly (see `ios/CodeCapsCompanion/project.yml`).
 public enum ResetAlarmMessage {
+    /// A group containing a near-cap recovery, vendor reset or plan change
+    /// is not just a routine Claude rollover.
+    public static func isScheduledClaudeRollover(_ events: [ResetAlarmEvent]) -> Bool {
+        !events.isEmpty && events.allSatisfy {
+            $0.providerId.lowercased() == "anthropic" && $0.reason == .newPeriod
+                && !$0.isVendorReset && !$0.isPlanChange
+        }
+    }
+
+    /// Use the actual boundary when known. Mid-cycle signals may have no
+    /// boundary; use the matching reading's timestamp, never the polling time.
+    public static func observedOccurrence(for event: ResetAlarmEvent,
+                                          in observations: [ResetAlarmObservation]) -> Date? {
+        event.endedPeriodResetAt ?? observations.lazy.filter {
+            $0.scope == event.scope && $0.providerId == event.providerId && $0.windowId == event.windowId
+        }.compactMap(\.observedAt).max()
+    }
+
     /// The title, body and window labels for one provider's notification.  Every
     /// event in `events` belongs to the same provider; the largest window comes
     /// first.
@@ -50,6 +68,12 @@ public enum ResetAlarmMessage {
 
         if let largest = events.first(where: { $0.reason == .newPeriod }) {
             let reset = labels.count > 1 ? "The \(joined) windows reset." : "The \(joined) window reset."
+            if isScheduledClaudeRollover(events) {
+                let windows = labels.count > 1 ? "windows rolled over" : "window rolled over"
+                return ("Scheduled Quota Reset: \(provider)",
+                        "The \(joined) quota \(windows)." + sentenceGap +
+                        "This is not a claimable limit reset.", labels)
+            }
             return (title, reset + sentenceGap + newPeriodSentence(largest.periodSeconds), labels)
         }
         if events.count == 1, case .nearCap(let minimum) = events[0].reason {

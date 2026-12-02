@@ -173,17 +173,17 @@ final class ResetAlarmManagerTests: XCTestCase {
         XCTAssertEqual(received.count, 1, "the week that already rang must not ring again after a relaunch")
     }
 
-    func testAPendingResetSurvivesARelaunch() {
+    func testARecentPendingResetSurvivesARelaunch() {
         let first = ResetAlarmManager(defaults: defaults)
         first.onNotification = { _ in XCTFail("nothing has reset yet") }
         let end = t0.addingTimeInterval(3_600)
         first.evaluate(observations: [week("anthropic", resetAt: end, remaining: 40, at: t0)], now: t0)
 
-        // The week resets while the app is down.
+        // The week resets shortly before the app relaunches.
         let relaunched = ResetAlarmManager(defaults: defaults)
         var received: [ResetAlarmNotification] = []
         relaunched.onNotification = { received.append($0) }
-        let later = end.addingTimeInterval(2 * 3_600)
+        let later = end.addingTimeInterval(10 * 60)
         relaunched.evaluate(observations: [week("anthropic", resetAt: end.addingTimeInterval(7 * 86_400),
                                                 remaining: 100, at: later)], now: later)
         XCTAssertEqual(received.count, 1)
@@ -199,13 +199,50 @@ final class ResetAlarmManagerTests: XCTestCase {
         _ = runWeeklyReset(manager, providers: ["anthropic"])
 
         let alert = try? XCTUnwrap(received.first)
-        XCTAssertEqual(alert?.title, "Quota Reset: Claude")
-        XCTAssertEqual(alert?.body, "The 7d window reset." + sentenceGap + "A new week of quota is available.")
+        XCTAssertEqual(alert?.title, "Scheduled Quota Reset: Claude")
+        XCTAssertEqual(alert?.body, "The 7d quota window rolled over." + sentenceGap + "This is not a claimable limit reset.")
         XCTAssertEqual(alert?.windowLabels, ["7d"])
         XCTAssertEqual(alert?.remainingPercent, 100)
         // The payload carries the picked sound so a custom handler can verify
         // the Settings picker was honoured.
         XCTAssertEqual(alert?.sound, .frog)
+    }
+
+    func testClaudeWeeklyRolloverDiscoveredAfterReconnectIsHistoryOnly() {
+        let manager = ResetAlarmManager(defaults: defaults)
+        var received: [ResetAlarmNotification] = []
+        manager.onNotification = { received.append($0) }
+        let end = t0.addingTimeInterval(3_600)
+        _ = manager.evaluate(observations: [week("anthropic", resetAt: end, remaining: 30, at: t0)], now: t0)
+        let reconnect = end.addingTimeInterval(9 * 3_600)
+        let reading = week("anthropic", resetAt: end.addingTimeInterval(7 * 86_400),
+                           remaining: 94, at: reconnect)
+        XCTAssertTrue(manager.evaluate(observations: [reading], now: reconnect).isEmpty)
+        XCTAssertTrue(received.isEmpty)
+        XCTAssertEqual(manager.detectedResetHistory.first?.timestamp, end)
+        XCTAssertEqual(manager.detectedResetHistory.first?.remainingPercent, 94)
+        XCTAssertTrue(manager.evaluate(observations: [reading], now: reconnect).isEmpty)
+        XCTAssertEqual(manager.detectedResetHistory.count, 1)
+    }
+
+    func testClaudeNearCapRecoveryStillAnnouncesAfterAnOlderBoundary() {
+        let manager = ResetAlarmManager(defaults: defaults)
+        var received: [ResetAlarmNotification] = []
+        manager.onNotification = { received.append($0) }
+        let end = t0.addingTimeInterval(3_600)
+        let weeklyEnd = t0.addingTimeInterval(4 * 86_400)
+        _ = manager.evaluate(observations: [
+            week("anthropic", resetAt: weeklyEnd, remaining: 60, at: t0),
+            fiveHour("anthropic", resetAt: end, remaining: 0, at: t0),
+        ], now: t0)
+        let reconnect = end.addingTimeInterval(30 * 60)
+        _ = manager.evaluate(observations: [
+            week("anthropic", resetAt: weeklyEnd, remaining: 60, at: reconnect),
+            fiveHour("anthropic", resetAt: end.addingTimeInterval(5 * 3_600), remaining: 99, at: reconnect),
+        ], now: reconnect)
+        XCTAssertEqual(received.first?.title, "Quota Reset: Claude")
+        XCTAssertEqual(received.first?.timestamp, reconnect)
+        XCTAssertEqual(received.count, 1)
     }
 
     func testNearCapResetNotificationSaysHowCloseItCame() {

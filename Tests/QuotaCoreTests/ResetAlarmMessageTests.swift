@@ -10,8 +10,8 @@ final class ResetAlarmMessageTests: XCTestCase {
 
     func testTheLargestWindowAnnouncesTheNewPeriod() {
         let content = ResetAlarmMessage.content(for: [event("7d", period: 7 * 86_400, reason: .newPeriod)])
-        XCTAssertEqual(content.title, "Quota Reset: Claude")
-        XCTAssertEqual(content.body, "The 7d window reset." + sentenceGap + "A new week of quota is available.")
+        XCTAssertEqual(content.title, "Scheduled Quota Reset: Claude")
+        XCTAssertEqual(content.body, "The 7d quota window rolled over." + sentenceGap + "This is not a claimable limit reset.")
     }
 
     func testANearCapResetSaysHowCloseItGot() {
@@ -30,8 +30,26 @@ final class ResetAlarmMessageTests: XCTestCase {
         XCTAssertEqual(content.body, "The 7d and 5h windows reset." + sentenceGap + "A new week of quota is available.")
     }
 
+    func testAResetWithoutABoundaryUsesOnlyItsOwnSourceReading() {
+        let signal = event("5h", period: 5 * 3_600, reason: .planChange)
+        let readingTime = Date(timeIntervalSince1970: 123_456)
+        var reading = ResetAlarmObservation(scope: signal.scope, providerId: signal.providerId,
+            providerTitle: signal.providerTitle, windowId: signal.windowId, windowLabel: signal.windowLabel,
+            periodSeconds: signal.periodSeconds, resetAt: nil, remainingPercent: 93, observedAt: readingTime)
+        var unrelated = reading
+        unrelated.scope = "fleet:other"
+        unrelated.observedAt = readingTime.addingTimeInterval(100)
+        XCTAssertFalse(ResetAlarmMessage.isScheduledClaudeRollover([signal]))
+        XCTAssertNil(ResetAlarmMessage.observedOccurrence(for: signal, in: [unrelated]))
+        XCTAssertEqual(ResetAlarmMessage.observedOccurrence(for: signal, in: [unrelated, reading]), readingTime)
+        reading.observedAt = nil
+        XCTAssertNil(ResetAlarmMessage.observedOccurrence(for: signal, in: [reading]))
+    }
+
     func testAMonthlyWindowAnnouncesAMonth() {
-        let content = ResetAlarmMessage.content(for: [event("1m", period: 30 * 86_400, reason: .newPeriod)])
+        var monthly = event("1m", period: 30 * 86_400, reason: .newPeriod)
+        monthly.providerId = "other"
+        let content = ResetAlarmMessage.content(for: [monthly])
         XCTAssertTrue(content.body.hasSuffix("A new month of quota is available."))
     }
 

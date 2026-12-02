@@ -97,6 +97,10 @@ public struct CompanionContentView: View {
                     await model.refresh()
                 }
             }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                // Temporary inactivity (for example Notification Center) is not a new launch.
+                if phase != .inactive { model.setAlertForeground(active: phase == .active) }
+            }
             .task(id: "\(scenePhase)-\(model.foregroundRefreshSeconds)") {
                 guard scenePhase == .active, model.foregroundRefreshSeconds > 0 else { return }
                 await model.refreshNotificationAuthorization()
