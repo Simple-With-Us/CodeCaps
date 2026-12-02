@@ -3,6 +3,59 @@ import XCTest
 /// Exercises the actual iPhone model mirrored by WidgetParseMirrorGen.
 final class CompanionDashboardTests: XCTestCase {
 
+    func testGrokBotHeadlineUsesOneWeeklyMeterEvenWhenTwoCollectorsReportIt() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = CompanionWindowItem(id: "grok-bot:weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 52, resetAt: now.addingTimeInterval(3_600), reportedAt: now.addingTimeInterval(-60))
+        let newer = CompanionWindowItem(id: "grok-bot:gbu-weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 51, resetAt: now.addingTimeInterval(3_600), reportedAt: now)
+        let other = CompanionWindowItem(id: "grok-bot:short", label: "5-hour window", cadence: "5h",
+            remainingPercent: 72, resetAt: now.addingTimeInterval(3_600), reportedAt: now)
+        let item = platform("grok-bot", [first, newer, other])
+        XCTAssertEqual(item.cardShortWindow(scope: .allSources, now: now)?.window.id, newer.id)
+        XCTAssertNil(item.cardLongWindow(scope: .allSources, now: now))
+        XCTAssertEqual(Set(item.cardWindows(scope: .allSources, now: now).map(\.id)), Set([first.id, newer.id, other.id]))
+    }
+
+    func testXAIOmitsOnlyTheOutOfDateSecondaryMeterFromTheHeadline() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let week = CompanionWindowItem(id: "xai:subscription", label: "7-day window", cadence: "7d",
+            remainingPercent: 52, resetAt: now.addingTimeInterval(3_600), reportedAt: now)
+        let old = CompanionWindowItem(id: "xai:other", label: "Other limit", cadence: "Other limit",
+            remainingPercent: 81, resetAt: nil, reportedAt: now.addingTimeInterval(-86_400))
+        let current = CompanionWindowItem(id: old.id, label: old.label, cadence: old.cadence,
+            remainingPercent: 81, resetAt: nil, reportedAt: now.addingTimeInterval(60))
+        let future = CompanionWindowItem(id: old.id, label: old.label, cadence: old.cadence,
+            remainingPercent: 81, resetAt: nil,
+            reportedAt: now.addingTimeInterval(QuotaFreshnessRule.maximumFutureSkew + 1))
+        let oldItem = platform("xai", [week, old])
+        XCTAssertEqual(oldItem.cardShortWindow(scope: .allSources, now: now)?.window.id, week.id)
+        XCTAssertNil(oldItem.cardLongWindow(scope: .allSources, now: now))
+        XCTAssertTrue(oldItem.cardWindows(scope: .allSources, now: now).contains(old))
+        XCTAssertEqual(platform("xai", [week, current]).cardLongWindow(scope: .allSources, now: now)?.window.id, current.id)
+        XCTAssertNil(platform("xai", [week, future]).cardLongWindow(scope: .allSources, now: now))
+    }
+
+    func testMuseAssistExtraIsRecognizedAfterItsLabelWasNormalized() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let week = CompanionWindowItem(id: "muse-assist:weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 56, resetAt: now.addingTimeInterval(3_600), reportedAt: now, rawWindowToken: "7d")
+        let extra = CompanionWindowItem(id: "local-mac:muse-assist:extra", label: "Other limit", cadence: "Other limit",
+            remainingPercent: 81, resetAt: nil, reportedAt: now, rawWindowToken: "other")
+        let eightHour = CompanionWindowItem(id: "muse-assist:custom", label: "Other limit", cadence: "Other limit",
+            remainingPercent: 12, resetAt: nil, reportedAt: now, rawWindowToken: "8h")
+        let item = platform("muse-assist", [week, eightHour, extra])
+        XCTAssertTrue(item.isExtraAllowance(extra))
+        XCTAssertFalse(item.isExtraAllowance(eightHour))
+        XCTAssertFalse(platform("xai", [extra]).isExtraAllowance(extra))
+        XCTAssertEqual(item.cardLongWindow(scope: .allSources, now: now)?.window.id, extra.id)
+    }
+
+    private func platform(_ key: String, _ windows: [CompanionWindowItem]) -> CompanionQuotaItem {
+        CompanionQuotaItem(id: key, providerKey: key, title: key, subtitle: nil, remainingPercent: nil,
+                           resetAt: nil, isExhausted: false, isAlarmEnabled: false, windows: windows)
+    }
+
     @MainActor
     func testPhonePoolFillsOnlyMissingSharedReadings() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
