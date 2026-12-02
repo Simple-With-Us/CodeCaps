@@ -199,13 +199,30 @@ final class ResetAlarmManagerTests: XCTestCase {
         _ = runWeeklyReset(manager, providers: ["anthropic"])
 
         let alert = try? XCTUnwrap(received.first)
-        XCTAssertEqual(alert?.title, "Quota Reset: Claude")
-        XCTAssertEqual(alert?.body, "The 7d window reset." + sentenceGap + "A new week of quota is available.")
+        XCTAssertEqual(alert?.title, "Scheduled Quota Reset: Claude")
+        XCTAssertEqual(alert?.body, "The 7d quota window rolled over." + sentenceGap + "This is not a claimable limit reset.")
         XCTAssertEqual(alert?.windowLabels, ["7d"])
         XCTAssertEqual(alert?.remainingPercent, 100)
         // The payload carries the picked sound so a custom handler can verify
         // the Settings picker was honoured.
         XCTAssertEqual(alert?.sound, .frog)
+    }
+
+    func testClaudeWeeklyRolloverDiscoveredAfterReconnectIsHistoryOnly() {
+        let manager = ResetAlarmManager(defaults: defaults)
+        var received: [ResetAlarmNotification] = []
+        manager.onNotification = { received.append($0) }
+        let end = t0.addingTimeInterval(3_600)
+        _ = manager.evaluate(observations: [week("anthropic", resetAt: end, remaining: 30, at: t0)], now: t0)
+        let reconnect = end.addingTimeInterval(9 * 3_600)
+        let reading = week("anthropic", resetAt: end.addingTimeInterval(7 * 86_400),
+                           remaining: 94, at: reconnect)
+        XCTAssertTrue(manager.evaluate(observations: [reading], now: reconnect).isEmpty)
+        XCTAssertTrue(received.isEmpty)
+        XCTAssertEqual(manager.detectedResetHistory.first?.timestamp, end)
+        XCTAssertEqual(manager.detectedResetHistory.first?.remainingPercent, 94)
+        XCTAssertTrue(manager.evaluate(observations: [reading], now: reconnect).isEmpty)
+        XCTAssertEqual(manager.detectedResetHistory.count, 1)
     }
 
     func testNearCapResetNotificationSaysHowCloseItCame() {
@@ -237,7 +254,7 @@ final class ResetAlarmManagerTests: XCTestCase {
                                         endedPeriodResetAt: t0, remainingPercent: 100,
                                         reason: .nearCap(minimumRemaining: 3))
         let combined = ResetAlarmManager.notificationContent(for: [weekEvent, fiveEvent])
-        XCTAssertEqual(combined.body, "The 7d and 5h windows reset." + sentenceGap + "A new week of quota is available.")
+        XCTAssertEqual(combined.body, "The 7d and 5h quota windows rolled over." + sentenceGap + "This is not a claimable limit reset.")
         XCTAssertEqual(combined.windowLabels, ["7d", "5h"])
     }
 

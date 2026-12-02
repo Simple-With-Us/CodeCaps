@@ -50,6 +50,12 @@ public enum ResetAlarmMessage {
 
         if let largest = events.first(where: { $0.reason == .newPeriod }) {
             let reset = labels.count > 1 ? "The \(joined) windows reset." : "The \(joined) window reset."
+            if largest.providerId.lowercased() == "anthropic" {
+                let windows = labels.count > 1 ? "windows rolled over" : "window rolled over"
+                return ("Scheduled Quota Reset: \(provider)",
+                        "The \(joined) quota \(windows)." + sentenceGap +
+                        "This is not a claimable limit reset.", labels)
+            }
             return (title, reset + sentenceGap + newPeriodSentence(largest.periodSeconds), labels)
         }
         if events.count == 1, case .nearCap(let minimum) = events[0].reason {

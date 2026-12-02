@@ -2,6 +2,23 @@ import XCTest
 @testable import QuotaCore
 
 final class CompanionAlertCompletionTests: XCTestCase {
+    func testPolledAlertsAreNotReplayedAtForegroundEntry() {
+        let foreground = Date(timeIntervalSince1970: 20_000)
+        let now = foreground.addingTimeInterval(30)
+        XCTAssertFalse(CompanionAlertSourcePolicy.shouldAnnouncePolledAlert(
+            occurredAt: foreground.addingTimeInterval(-10), foregroundSince: foreground, now: now))
+        XCTAssertTrue(CompanionAlertSourcePolicy.shouldAnnouncePolledAlert(
+            occurredAt: foreground.addingTimeInterval(10), foregroundSince: foreground, now: now))
+        XCTAssertFalse(CompanionAlertSourcePolicy.shouldAnnouncePolledAlert(
+            occurredAt: foreground.addingTimeInterval(10), foregroundSince: nil, now: now))
+        XCTAssertFalse(CompanionAlertSourcePolicy.shouldAnnouncePolledAlert(
+            occurredAt: foreground.addingTimeInterval(10), foregroundSince: foreground,
+            now: foreground.addingTimeInterval(1000)))
+        XCTAssertFalse(CompanionAlertSourcePolicy.shouldAnnouncePolledAlert(
+            occurredAt: now.addingTimeInterval(1), foregroundSince: foreground, now: now))
+    }
+
+
     func testDeferredPopupChecksGenerationCurrentChannelAndActualSource() {
         let sourceA = UUID().uuidString
         let sourceB = UUID().uuidString

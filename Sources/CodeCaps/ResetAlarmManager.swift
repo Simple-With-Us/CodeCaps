@@ -512,6 +512,13 @@ public final class ResetAlarmManager: ObservableObject {
             let planChangeEvent = group.first(where: { $0.isPlanChange })
             let first = group.first
             let providerTitle = first?.providerTitle ?? providerId.capitalized
+            // Claude can reconnect hours after the weekly window rolled over. Record the actual
+            // boundary, not the time the collector came back, so a fresh-looking push is not sent.
+            let isClaudeScheduled = providerId.lowercased() == "anthropic" && !isVendorReset && !isPlanChange
+            let occurredAt = isClaudeScheduled
+                ? min(now, group.compactMap(\.endedPeriodResetAt).max() ?? now)
+                : now
+            let isPastClaudeRollover = isClaudeScheduled && now.timeIntervalSince(occurredAt) > 15 * 60
             let payload = ResetAlarmNotification(
                 id: UUID().uuidString,
                 providerId: providerId,
@@ -522,12 +529,13 @@ public final class ResetAlarmManager: ObservableObject {
                 sound: preferences[isVendorReset ? .vendorReset : .quotaReset].sound,
                 windowLabels: content.windowLabels,
                 windowId: first?.windowId,
-                timestamp: now,
+                timestamp: occurredAt,
                 isVendorReset: isVendorReset,
                 isPlanChange: isPlanChange,
                 planChangeWindowLabel: planChangeEvent.map { ResetAlarmMessage.normalizedWindowLabel(for: $0) },
                 planChangeRemainingPercent: planChangeEvent?.remainingPercent.map { Int($0.rounded()) })
-            deliver(payload)
+            deliver(payload, historyOnly: isPastClaudeRollover)
+            guard !isPastClaudeRollover else { return nil }
             let kind: UsageAlertKind = isVendorReset ? .vendorReset : .quotaReset
             return isAlarmEnabled(for: providerId) && preferences[kind].enabled ? payload : nil
         }
@@ -556,13 +564,13 @@ public final class ResetAlarmManager: ObservableObject {
         }
     }
 
-    private func deliver(_ payload: ResetAlarmNotification) {
+    private func deliver(_ payload: ResetAlarmNotification, historyOnly: Bool = false) {
         detectedResetHistory.insert(Self.record(for: payload), at: 0)
         detectedResetHistory = Array(detectedResetHistory.prefix(50))
         if let data = try? JSONEncoder().encode(detectedResetHistory) {
             defaults.set(data, forKey: "detectedResetHistory")
         }
-        guard isAlarmEnabled(for: payload.providerId) else { return }
+        guard !historyOnly, isAlarmEnabled(for: payload.providerId) else { return }
         let kind: UsageAlertKind = payload.isVendorReset ? .vendorReset : .quotaReset
         guard preferences[kind].enabled else { return }
         guard preferences[kind].notification || preferences[kind].popup else { return }

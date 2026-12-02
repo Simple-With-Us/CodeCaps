@@ -156,6 +156,14 @@ public struct CompanionResetProviderPreferences: Codable, Equatable, Sendable {
 }
 
 public enum CompanionAlertSourcePolicy {
+    /// Polling is a foreground fallback, not a queue of notifications for the next launch.
+    /// Remote Apple notifications are delivered independently of this rule.
+    public static func shouldAnnouncePolledAlert(occurredAt: Date, foregroundSince: Date?, now: Date) -> Bool {
+        guard let foregroundSince else { return false }
+        return occurredAt >= foregroundSince && occurredAt <= now &&
+            now.timeIntervalSince(occurredAt) <= 15 * 60
+    }
+
     public static func canonicalInstanceId(_ value: String?) -> String? {
         value.flatMap(UUID.init(uuidString:))?.uuidString.lowercased()
     }

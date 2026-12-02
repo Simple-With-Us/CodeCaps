@@ -1460,6 +1460,21 @@ public final class CompanionQuotaModel: ObservableObject {
     private var remoteQuotaEvents = Set<String>()
     private var exhaustionState: [String: Bool] = [:]
     private var alertTrackingStartedAt: Date = .distantFuture
+    private var alertForegroundSince: Date?
+
+    func setAlertForeground(active: Bool, now: Date = Date()) {
+        if active {
+            if alertForegroundSince == nil { alertForegroundSince = now }
+        } else {
+            alertForegroundSince = nil
+        }
+    }
+
+    private func canAnnouncePolledAlert(at occurredAt: Date, now: Date = Date()) -> Bool {
+        occurredAt >= alertTrackingStartedAt &&
+            CompanionAlertSourcePolicy.shouldAnnouncePolledAlert(
+                occurredAt: occurredAt, foregroundSince: alertForegroundSince, now: now)
+    }
     private var exhaustionObservedAt: [String: Date] = [:]
     private var deliveredQuotaEvents: [String: Date] = [:]
     private struct RetryAlert: Codable {
@@ -2017,9 +2032,7 @@ public final class CompanionQuotaModel: ObservableObject {
                 continue
             }
             guard let occurred = CompanionDateFormatter.date(from: alert.occurredAt),
-                  occurred >= alertTrackingStartedAt,
-                  occurred <= Date(),
-                  Date().timeIntervalSince(occurred) <= 15 * 60 else {
+                  canAnnouncePolledAlert(at: occurred) else {
                 announcedAlertIds.insert(alert.id)
                 continue
             }
@@ -2043,7 +2056,7 @@ public final class CompanionQuotaModel: ObservableObject {
             }
             let quotaEvent = kind == .quotaReset || kind == .vendorReset || kind == .quotaExhaustion
             deliverAlert(id: alert.id, kind: kind, title: "\(kind.title): \(alert.providerTitle)", body: alert.summary,
-                         eventKey: quotaEvent ? eventKey : nil, sourceInstanceId: sourceInstanceId)
+                         occurredAt: occurred, eventKey: quotaEvent ? eventKey : nil, sourceInstanceId: sourceInstanceId)
         }
     }
 
@@ -2054,7 +2067,7 @@ public final class CompanionQuotaModel: ObservableObject {
 
     private func retryPendingAlerts() {
         for (id, alert) in retryAlerts {
-            guard Date().timeIntervalSince(alert.createdAt) <= 15 * 60,
+            guard canAnnouncePolledAlert(at: alert.createdAt),
                   CompanionAlertSourcePolicy.matches(selected: alertPreferences.sourceInstanceId, reported: alert.sourceInstanceId) else {
                 announcedAlertIds.insert(id)
                 retryAlerts.removeValue(forKey: id)
@@ -2072,7 +2085,7 @@ public final class CompanionQuotaModel: ObservableObject {
                     continue
                 }
             }
-            deliverAlert(id: id, kind: alert.kind, title: alert.title, body: alert.body, eventKey: alert.eventKey,
+            deliverAlert(id: id, kind: alert.kind, title: alert.title, body: alert.body, occurredAt: alert.createdAt, eventKey: alert.eventKey,
                          sourceInstanceId: alert.sourceInstanceId)
         }
     }
@@ -2090,9 +2103,10 @@ public final class CompanionQuotaModel: ObservableObject {
     }
 
     /// Disabled events are consumed; accepted notifications are marked after enqueue succeeds.
-    private func deliverAlert(id: String, kind: UsageAlertKind, title: String, body: String, eventKey: String? = nil,
+    private func deliverAlert(id: String, kind: UsageAlertKind, title: String, body: String, occurredAt: Date, eventKey: String? = nil,
                               sourceInstanceId: String? = nil) {
-        guard !announcedAlertIds.contains(id), !pendingAlertIds.contains(id) else { return }
+        guard canAnnouncePolledAlert(at: occurredAt),
+              !announcedAlertIds.contains(id), !pendingAlertIds.contains(id) else { return }
         if let eventKey, pendingQuotaEvents.contains(eventKey) { return }
         let option = alertPreferences[kind]
         if let saved = sharedDefaults.dictionary(forKey: "companionDeliveredQuotaEvents") as? [String: Date] {
@@ -2106,7 +2120,7 @@ public final class CompanionQuotaModel: ObservableObject {
             return
         }
         retryAlerts[id] = RetryAlert(kind: kind, title: title, body: body, eventKey: eventKey,
-                                    createdAt: retryAlerts[id]?.createdAt ?? Date(),
+                                    createdAt: occurredAt,
                                     sourceInstanceId: sourceInstanceId ?? alertPreferences.sourceInstanceId)
         persistRetryAlerts()
         let content = UNMutableNotificationContent()
@@ -2133,7 +2147,8 @@ public final class CompanionQuotaModel: ObservableObject {
                     return
                 }
                 #endif
-                guard CompanionAlertSourcePolicy.matches(selected: alertPreferences.sourceInstanceId,
+                guard canAnnouncePolledAlert(at: occurredAt),
+                      CompanionAlertSourcePolicy.matches(selected: alertPreferences.sourceInstanceId,
                                                          reported: retryAlerts[id]?.sourceInstanceId) else {
                     announcedAlertIds.insert(id)
                     retryAlerts.removeValue(forKey: id)
@@ -3312,10 +3327,10 @@ public final class CompanionQuotaModel: ObservableObject {
             let provider = newItems.first { $0.id == event.providerId }?.providerKey ?? event.providerId
             let source = CompanionAlertSourcePolicy.instanceId(observationScope: event.scope)
             let eventKey = Self.quotaEventKey(kind: kind, provider: provider, label: event.windowLabel, sourceInstanceId: source)
-            guard !remoteQuotaEvents.contains(eventKey) else { continue }
+            guard !remoteQuotaEvents.contains(eventKey), let occurredAt = event.endedPeriodResetAt else { continue }
             let message = ResetAlarmMessage.content(for: [event])
             let key = "\(kind.rawValue)|\(event.scope)|\(event.providerId)|\(event.windowLabel)|\(event.endedPeriodResetAt?.timeIntervalSince1970 ?? now.timeIntervalSince1970)"
-            deliverAlert(id: key, kind: kind, title: message.title, body: message.body, eventKey: eventKey, sourceInstanceId: source)
+            deliverAlert(id: key, kind: kind, title: message.title, body: message.body, occurredAt: occurredAt, eventKey: eventKey, sourceInstanceId: source)
         }
     }
 
@@ -3348,7 +3363,7 @@ public final class CompanionQuotaModel: ObservableObject {
                       !remoteQuotaEvents.contains(eventKey) else { continue }
                 deliverAlert(id: "exhaustion|\(key)|\(window.reportedAt?.timeIntervalSince1970 ?? Date().timeIntervalSince1970)",
                              kind: .quotaExhaustion, title: "Quota Exhausted: \(item.title)",
-                             body: "\(window.label) has reached its limit.", eventKey: eventKey, sourceInstanceId: source)
+                             body: "\(window.label) has reached its limit.", occurredAt: observedAt, eventKey: eventKey, sourceInstanceId: source)
             }
         }
         sharedDefaults.set(exhaustionState, forKey: "companionExhaustionState")

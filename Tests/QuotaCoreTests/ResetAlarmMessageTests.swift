@@ -10,8 +10,8 @@ final class ResetAlarmMessageTests: XCTestCase {
 
     func testTheLargestWindowAnnouncesTheNewPeriod() {
         let content = ResetAlarmMessage.content(for: [event("7d", period: 7 * 86_400, reason: .newPeriod)])
-        XCTAssertEqual(content.title, "Quota Reset: Claude")
-        XCTAssertEqual(content.body, "The 7d window reset." + sentenceGap + "A new week of quota is available.")
+        XCTAssertEqual(content.title, "Scheduled Quota Reset: Claude")
+        XCTAssertEqual(content.body, "The 7d quota window rolled over." + sentenceGap + "This is not a claimable limit reset.")
     }
 
     func testANearCapResetSaysHowCloseItGot() {
@@ -27,11 +27,13 @@ final class ResetAlarmMessageTests: XCTestCase {
             event("5h", period: 5 * 3_600, reason: .nearCap(minimumRemaining: 4)),
         ])
         XCTAssertEqual(content.windowLabels, ["7d", "5h"])
-        XCTAssertEqual(content.body, "The 7d and 5h windows reset." + sentenceGap + "A new week of quota is available.")
+        XCTAssertEqual(content.body, "The 7d and 5h quota windows rolled over." + sentenceGap + "This is not a claimable limit reset.")
     }
 
     func testAMonthlyWindowAnnouncesAMonth() {
-        let content = ResetAlarmMessage.content(for: [event("1m", period: 30 * 86_400, reason: .newPeriod)])
+        var monthly = event("1m", period: 30 * 86_400, reason: .newPeriod)
+        monthly.providerId = "other"
+        let content = ResetAlarmMessage.content(for: [monthly])
         XCTAssertTrue(content.body.hasSuffix("A new month of quota is available."))
     }
 
