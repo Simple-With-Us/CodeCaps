@@ -670,16 +670,53 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
     }
 
     /// The windows the card's two meters may be drawn from.
-    ///
-    /// A dollar balance is not a quota meter, so it never takes a slot beside
-    /// a real quota meter:  the Cursor card keeps exactly one weekly meter.
-    /// But a plan whose only reading is a dollar balance still shows it, so
-    /// the phone never renders a blank card where the Mac draws a meter
-    /// (Sentry review, PR #439).
     private func cardMeterRows(scope: CompanionSourceScope, now: Date = Date()) -> [CardWindow] {
-        QuotaCapRule.meterWindows(cardMeasuredRows(scope: scope, now: now)) {
+        let rows = QuotaCapRule.meterWindows(cardMeasuredRows(scope: scope, now: now)) {
             Self.isMoneyMeter($0.window)
         }
+        let weekly = rows.filter { $0.window.meterCaption == "7d" }
+        if providerKey == "grok-bot", let best = weekly.max(by: { lhs, rhs in
+            let leftCurrent = Self.isCurrentMeter(lhs.window, now: now)
+            let rightCurrent = Self.isCurrentMeter(rhs.window, now: now)
+            if leftCurrent != rightCurrent { return !leftCurrent && rightCurrent }
+            return (lhs.window.reportedAt ?? .distantPast) < (rhs.window.reportedAt ?? .distantPast)
+        }) {
+            // Multiple reports of the Bot's weekly allowance are not separate meters.
+            // Keep the raw readings for history and source inspection.
+            return [best]
+        }
+        if providerKey == "xai", weekly.contains(where: { Self.isCurrentMeter($0.window, now: now) }) {
+            // A secondary old/undated reading used to show as a generic
+            // red Error next to a working weekly bar. Keep it in Latest
+            // Readings, but never put it beside a current headline.
+            return rows.filter { Self.isCurrentMeter($0.window, now: now) }
+        }
+        return rows
+    }
+
+    private static func isCurrentMeter(_ window: CompanionWindowItem, now: Date) -> Bool {
+        guard let reportedAt = window.reportedAt, reportedAt <= now else { return false }
+        return window.staleReadingCue(now: now) == nil
+            && !QuotaFreshnessRule.isDeadCopy(observedAt: reportedAt, resetAt: window.resetAt, now: now)
+    }
+
+    static func isMuseAssistExtra(providerKey: String, id: String, cadence: String?, label: String,
+                                  resetAt: Date?) -> Bool {
+        guard providerKey == "muse-assist" else { return false }
+        if QuotaWindowVocabulary.isMuseAssistExtra(providerKey: providerKey, windowToken: cadence,
+                                                    label: label, resetAt: resetAt) { return true }
+        guard resetAt == nil else { return false }
+        // Some producer envelopes preserve identity, but normalize the copy
+        // to "Other limit" and attach an opaque cadence. Recover only the
+        // explicit extra bucket, not an arbitrary untimed Muse limit.
+        let series = CompanionQuotaModel.allowanceSeries(forWireId: id).lowercased()
+        let tail = series.split(separator: ":").suffix(2).joined(separator: ":")
+        return series == "extra" || tail == "muse-assist:extra" || cadence?.lowercased() == "extra"
+    }
+
+    func isExtraAllowance(_ window: CompanionWindowItem) -> Bool {
+        Self.isMuseAssistExtra(providerKey: providerKey, id: window.id, cadence: window.rawWindowToken,
+                               label: window.label, resetAt: window.resetAt)
     }
 
     /// Whether this window is a dollar balance rather than a quota meter.
@@ -713,14 +750,7 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
     public func cardLongWindow(scope: CompanionSourceScope, now: Date = Date()) -> CardWindow? {
         let resolved = cardMeterRows(scope: scope, now: now).filter { !$0.window.isSubModelLimit }
         if providerKey == "muse-assist" {
-            if let extra = resolved.first(where: {
-                QuotaWindowVocabulary.isMuseAssistExtra(
-                    providerKey: providerKey,
-                    windowToken: $0.window.rawWindowToken,
-                    label: $0.window.label,
-                    resetAt: $0.window.resetAt
-                )
-            }) {
+            if let extra = resolved.first(where: { isExtraAllowance($0.window) }) {
                 return extra
             }
         }
@@ -774,16 +804,7 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
         let fresh = primary.filter { $0.isFresh(now: now) }
         let readings = (fresh.isEmpty ? primary : fresh).map { window in
             CardHeadline.Reading(
-                isMuseAssistExtra: providerKey == "muse-assist"
-                    && QuotaWindowVocabulary.isMuseAssistExtra(
-                        providerKey: providerKey,
-                        // The producer's own token, as the Mac passes it: only
-                        // a window that carried none may be read as the extra
-                        // meter from its label.
-                        windowToken: window.rawWindowToken,
-                        label: window.label,
-                        resetAt: window.resetAt
-                    ),
+                isMuseAssistExtra: isExtraAllowance(window),
                 isMasked: window.isMasked,
                 isScopedAllowance: window.isScopedPoolAllowance,
                 remainingPercent: window.remainingPercent
@@ -2497,7 +2518,9 @@ public final class CompanionQuotaModel: ObservableObject {
                 windowKey: w.windowKey
             )
             let cadence = Self.formatCadence(w.label, window: effectiveWindowToken, resetAt: parsedReset)
-            let displayLabel = reading(w).displayLabel
+            let isExtra = CompanionQuotaItem.isMuseAssistExtra(providerKey: providerKey, id: w.id,
+                cadence: effectiveWindowToken, label: w.label, resetAt: parsedReset)
+            let displayLabel = isExtra ? "Extra allowance" : reading(w).displayLabel
             let pct = reading(w).remainingPercent
             // A reading decides, as it does on every surface:  the export never
             // clears `isExhausted`, so a stale word must not outvote a reading
@@ -3150,7 +3173,7 @@ public final class CompanionQuotaModel: ObservableObject {
     /// projectQuotaWindows) is the identity those copies share, encoded in
     /// the wire id as `["producer", <instance>, <series>]` for attributed
     /// windows or carried as the bare id for legacy ones.
-    static func allowanceSeries(forWireId id: String) -> String {
+    nonisolated static func allowanceSeries(forWireId id: String) -> String {
         guard id.hasPrefix("["),
               let data = id.data(using: .utf8),
               let parts = try? JSONDecoder().decode([String].self, from: data),

@@ -394,7 +394,8 @@ public struct CompanionContentView: View {
                     let rows = item.cardWindows(scope: .allSources) + item.cardDetailWindows(scope: .allSources)
                     if rows.isEmpty { Text("No readings available.").foregroundStyle(.secondary) }
                     ForEach(rows) { window in
-                        CompanionMeterView(caption: window.caption, window: window)
+                        CompanionMeterView(caption: item.isExtraAllowance(window) ? "+" : window.caption,
+                                           window: window, isExtraAllowance: item.isExtraAllowance(window))
                     }
                 }
             }
@@ -969,13 +970,7 @@ public struct CompanionQuotaRow: View {
     }
 
     private var windows: [CompanionWindowItem] { item.cardWindows(scope: .allSources) }
-    private var extraAllowance: CompanionWindowItem? {
-        guard item.providerKey == "muse-assist" else { return nil }
-        return windows.first {
-            QuotaWindowVocabulary.isMuseAssistExtra(providerKey: item.providerKey,
-                windowToken: $0.rawWindowToken, label: $0.label, resetAt: $0.resetAt)
-        }
-    }
+    private var extraAllowance: CompanionWindowItem? { windows.first { item.isExtraAllowance($0) } }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -1169,9 +1164,7 @@ public struct CompanionQuotaRow: View {
     /// time would go, never a "Limit" caption or a "-" placeholder
     /// (owner 2026-12-01).
     private func meter(for window: CompanionWindowItem) -> CompanionMeterView {
-        let isExtra = window.id == extraAllowance?.id
-            || QuotaWindowVocabulary.isMuseAssistExtra(providerKey: item.providerKey,
-                windowToken: window.rawWindowToken, label: window.label, resetAt: window.resetAt)
+        let isExtra = item.isExtraAllowance(window)
         return CompanionMeterView(caption: isExtra ? "+" : window.caption,
                                   window: window, isExtraAllowance: isExtra)
     }
@@ -1234,7 +1227,7 @@ public struct CompanionMeterView: View {
 
     public var body: some View {
         VStack(spacing: 1) {
-            HStack(spacing: 4) {
+            HStack(spacing: 2.5) {
                 // The window label and the percentage share one font size
                 // and sit in fixed-width slots, so the bar between them
                 // starts and ends at the same x on every meter
@@ -1242,7 +1235,7 @@ public struct CompanionMeterView: View {
                 Text(caption)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                    .frame(width: 30, alignment: .leading)
+                    .frame(width: 27, alignment: .leading)
                 if isStaleError {
                     Text("Error")
                         .font(.subheadline.weight(.semibold))
@@ -1252,7 +1245,7 @@ public struct CompanionMeterView: View {
                     CompanionUsageBar(
                         remainingPercent: meterPercent,
                         elapsedFraction: window.isMasked ? nil : window.elapsedFraction().flatMap { $0.isFinite ? $0 : nil },
-                        height: 9
+                        height: 10
                     )
                     .frame(minWidth: 14)
                     Text(meterValue)
@@ -1260,7 +1253,7 @@ public struct CompanionMeterView: View {
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 3)
                         .background(pacingBackground, in: RoundedRectangle(cornerRadius: 4))
-                        .frame(width: 58, alignment: .center)
+                        .frame(width: 52, alignment: .center)
                 }
             }
             if isExtraAllowance {
