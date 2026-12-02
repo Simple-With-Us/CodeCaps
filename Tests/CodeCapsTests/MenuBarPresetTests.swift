@@ -191,6 +191,43 @@ final class MenuBarPresetTests: XCTestCase {
         XCTAssertTrue(model.menuBarQuotaDescription(for: "auto_lowest_active").contains("above 0%"))
     }
 
+    func testRotationUsesOnlySelectedCurrentQuotasInSelectionOrder() throws {
+        let now = Date()
+        let windows = [
+            window("claude-week", provider: "anthropic", token: "weekly", remaining: 60, now: now),
+            window("codex-week", provider: "openai", token: "weekly", remaining: 80, now: now),
+            window("codex-short", provider: "openai", token: "5h", remaining: 1, now: now),
+        ]
+        let model = makeModel(windows, selection: MonitorModel.menuBarRotationPreset, now: now)
+        let options = model.menuBarRotationOptions
+        let codex = try XCTUnwrap(options.first { $0.id == "codex-week" })
+        let claude = try XCTUnwrap(options.first { $0.id == "claude-week" })
+        XCTAssertTrue(model.menuBarTargetSnapshots.isEmpty)
+        model.setMenuBarRotationEntry(codex, enabled: true)
+        model.setMenuBarRotationEntry(MenuBarRotationEntry(id: "missing", label: "Missing quota"), enabled: true)
+        model.setMenuBarRotationEntry(claude, enabled: true)
+        model.setMenuBarRotationEntry(claude, enabled: true)
+        XCTAssertEqual(model.menuBarTitle, "80%")
+        model.advanceMenuBarRotation()
+        XCTAssertEqual(model.menuBarTitle, "60%")
+        model.advanceMenuBarRotation()
+        XCTAssertEqual(model.menuBarTitle, "80%")
+        model.menuBarRotationInterval = 12
+        model.menuBarPaceFont = true
+        let reopened = MonitorModel(defaults: defaults)
+        XCTAssertEqual(reopened.menuBarRotationEntries.map(\.id), ["codex-week", "missing", "claude-week"])
+        XCTAssertEqual(reopened.menuBarRotationInterval, 12)
+        XCTAssertTrue(reopened.menuBarPaceFont)
+    }
+
+    func testMenuBarPaceWeightUsesElapsedTimeNotJustThePercentage() {
+        XCTAssertEqual(MenuBarQuotaPace.measured(remaining: 60, elapsed: 0.2), .usingFast)
+        XCTAssertEqual(MenuBarQuotaPace.measured(remaining: 60, elapsed: 0.8), .usingSlowly)
+        XCTAssertEqual(MenuBarQuotaPace.measured(remaining: 60, elapsed: 0.4), .neutral)
+        XCTAssertEqual(MenuBarQuotaPace.measured(remaining: 60, elapsed: 1), .neutral)
+        XCTAssertEqual(MenuBarQuotaPace.measured(remaining: 60, elapsed: nil), .neutral)
+    }
+
     private func makeModel(_ windows: [QuotaWindow], selection: String, now: Date) -> MonitorModel {
         let model = MonitorModel(defaults: defaults)
         model.menuBarQuotaSelection = selection
