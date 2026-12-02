@@ -175,8 +175,8 @@ struct DisplaySection: Identifiable, Equatable {
         let driving = section.drivingWindow
         return DisplaySection(id: section.providerKey,
                               providerKey: section.providerKey,
-                              title: section.providerLabel,
-                              platformTitle: section.providerLabel,
+                              title: section.macDisplayTitle,
+                              platformTitle: section.macDisplayTitle,
                               section: section,
                               poolKey: nil,
                               remainingPercent: section.minimumRemainingPercent ?? driving?.remainingPercent,

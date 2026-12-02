@@ -31,6 +31,21 @@ final class GlanceToggleTests: XCTestCase {
         super.tearDown()
     }
 
+    func testMacGlanceShortensPlanHeadingsWithoutChangingProviderIdentity() throws {
+        let alibaba = QuotaPlatformSection(providerKey: "alibaba-token-plan", providerLabel: "Alibaba Token Plan",
+                                           via: nil, expected: false, windows: [])
+        let copilot = QuotaPlatformSection(providerKey: "github-copilot", providerLabel: "GitHub Copilot",
+                                           via: nil, expected: true, windows: [])
+        let first = try XCTUnwrap(DisplaySection.rows(for: alibaba, now: now).first)
+        let second = try XCTUnwrap(DisplaySection.rows(for: copilot, now: now).first)
+        XCTAssertEqual(first.title, "Alibaba")
+        XCTAssertEqual(first.platformTitle, "Alibaba")
+        XCTAssertEqual(first.providerKey, "alibaba-token-plan")
+        XCTAssertEqual(first.section.displaySubtitle(customInfo: nil), "Token Plan")
+        XCTAssertEqual(second.title, "Copilot")
+        XCTAssertEqual(second.section.providerLabel, "GitHub Copilot")
+    }
+
     // MARK: - View switch
 
     func testGlanceOpensOnFromMacByDefault() {

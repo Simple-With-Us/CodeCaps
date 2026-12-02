@@ -1086,7 +1086,7 @@ struct GlanceBrandMark: View {
     /// The frame is applied to EACH branch, not to the Group around them.
     /// A `.resizable()` image proposes its natural size, and the brand
     /// artwork is large: under a `.fixedSize` header that leaked ~40pt
-    /// of the 570pt popover's width into a 12pt mark.  Clamping the Group from
+    /// of the 570pt popover's width into the small mark.  Clamping the Group from
     /// the outside is too late — the ideal width has already been spent.
     var body: some View {
         Group {
@@ -2134,6 +2134,7 @@ func glanceRowAllowsExpansion(_ row: DisplaySection, origin: QuotaOrigin) -> Boo
 func glanceRowStatusText(issue: String?, hasWindows: Bool) -> String {
     if let issue {
         if issue == ClaudeLoginState.idle.issue { return "login idle" }
+        if issue == ClaudeLoginState.signedOut.issue { return "Claude Code sign-in needed" }
         if issue.localizedCaseInsensitiveContains("permission") { return "needs permission" }
         // The sign-in wording is spelled both ways:  the Antigravity reader
         // says "one-time sign-in" and other readers say "sign in".  A row that
