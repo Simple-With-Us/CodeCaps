@@ -209,6 +209,40 @@ final class AntigravityPoolsTests: XCTestCase {
         XCTAssertEqual(thirdParty.drivingWindowId, "3p-weekly")
     }
 
+    /// The Antigravity CLI spells the Third-Party family out in the last
+    /// component of its composite producer id (`third-party-weekly`) instead
+    /// of abbreviating it `3p`, and labels its weekly window "7-day window",
+    /// which names neither family.  That last component is the only place
+    /// the family appears, so the weekly reached no pool and drove none.
+    func testAWeeklyWhoseIdSpellsOutThirdPartyReachesItsPoolAndDrivesIt() throws {
+        let weekly = QuotaWindow(
+            id: "antigravity-cli:synthetic-instance:third-party-weekly",
+            provider: "Antigravity", providerKey: "google-antigravity",
+            label: "7-day window", remainingPercent: 42,
+            resetAt: "2026-09-20T00:00:00Z", window: "weekly", occurredAt: observedAt)
+        let fiveHour = QuotaWindow(
+            id: "antigravity-cli:synthetic-instance:third-party-5h",
+            provider: "Antigravity", providerKey: "google-antigravity",
+            label: "7-day window", remainingPercent: 90,
+            resetAt: "2026-09-13T15:00:00Z", window: "5h", occurredAt: observedAt)
+        XCTAssertEqual(AntigravityQuotaGroups.poolKey(for: weekly), "third-party")
+        let pools = AntigravityQuotaGroups.pools(from: [weekly, fiveHour], now: now)
+        let thirdParty = try XCTUnwrap(pools.first { $0.key == "third-party" })
+        XCTAssertEqual(thirdParty.remainingPercent, 42)
+        XCTAssertEqual(thirdParty.drivingWindowId, weekly.id)
+    }
+
+    /// The family named in the label still wins over the family named in
+    /// the id:  the id is only read for a window whose fields name no family.
+    func testALabelledFamilyWinsOverTheFamilyInTheId() {
+        let window = QuotaWindow(
+            id: "antigravity-cli:synthetic-instance:third-party-weekly",
+            provider: "Antigravity", providerKey: "google-antigravity",
+            label: "Gemini Models (5h)", remainingPercent: 42,
+            window: "weekly", occurredAt: observedAt)
+        XCTAssertEqual(AntigravityQuotaGroups.poolKey(for: window), "gemini")
+    }
+
     func testABucketIdInsideAJSONArrayStringNamesThePool() {
         func weekly(_ id: String) -> QuotaWindow {
             QuotaWindow(id: id, provider: "Antigravity", providerKey: "google-antigravity",
