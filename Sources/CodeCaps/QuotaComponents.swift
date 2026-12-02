@@ -471,7 +471,7 @@ enum Metrics {
     /// The owner's mark at the top-left of the Glance header, 2026-10-10.
     /// Deliberately small: the popover is 570pt wide and the header already
     /// carries the title, the scope switch, the bell and the two buttons.
-    static let glanceBrandMarkSize: CGFloat = 12
+    static let glanceBrandMarkSize: CGFloat = 15
     static let glanceBrandMarkGap: CGFloat = 4
     /// The least space between the switch and the right-hand cluster.  The
     /// popover is wide, so the two only get this close if the cluster grows.
@@ -857,6 +857,15 @@ struct ProviderDetailsView: View {
 }
 
 extension QuotaPlatformSection {
+    /// Short Mac headings are presentation only; telemetry and reader names stay intact.
+    var macDisplayTitle: String {
+        switch providerKey {
+        case "alibaba-token-plan": return "Alibaba"
+        case "github-copilot": return "Copilot"
+        default: return providerLabel
+        }
+    }
+
     var automaticPlanName: String? {
         windows.compactMap(\.window.planName).first { !$0.isEmpty }
     }
@@ -903,7 +912,9 @@ extension QuotaPlatformSection {
         let renewal = custom.renewalDateText.isEmpty
             ? (BillingRenewal.text(for: windows.map(\.window)) ?? "")
             : custom.renewalDateText
-        let parts = [custom.planName.isEmpty ? (automaticPlanName ?? "") : custom.planName,
+        let plan = custom.planName.isEmpty ? (automaticPlanName ?? "") : custom.planName
+        let shortPlan = providerKey == "alibaba-token-plan" && plan == "Alibaba Token Plan" ? "Token Plan" : plan
+        let parts = [shortPlan,
                      custom.costUsd,
                      renewal.isEmpty ? "" : "Renews \(renewal)"]
             .filter { !$0.isEmpty }
@@ -1128,7 +1139,7 @@ struct PlatformCard: View {
                          iconHint: row.poolKey == nil ? section.iconHint : nil)
                 .frame(width: compact ? 24 : 30, height: compact ? 24 : 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(section.providerLabel)
+                Text(section.macDisplayTitle)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 if let subtitleText {

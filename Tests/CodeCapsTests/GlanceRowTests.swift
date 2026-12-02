@@ -121,7 +121,7 @@ final class GlanceRowTests: XCTestCase {
     // MARK: Status text
 
     func testStatusTextNamesTheProblemInAFewWords() {
-        XCTAssertEqual(glanceRowStatusText(issue: ClaudeLoginState.signedOut.issue, hasWindows: false), "not signed in")
+        XCTAssertEqual(glanceRowStatusText(issue: ClaudeLoginState.signedOut.issue, hasWindows: false), "Claude Code sign-in needed")
         XCTAssertEqual(glanceRowStatusText(issue: ClaudeLoginState.needsPermission.issue, hasWindows: false),
                        "needs permission")
         XCTAssertEqual(glanceRowStatusText(issue: ClaudeLoginState.idle.issue, hasWindows: true), "login idle")
