@@ -215,6 +215,10 @@ public enum AntigravityQuotaGroups {
         // while the phone, which files every non-Gemini window under
         // Third-Party, drew it.  Only a window the fields above could not
         // place reaches this line.
+        // The Antigravity CLI spells the Third-Party family out in the last
+        // component of its composite producer id (`third-party-weekly`), and
+        // its weekly label names neither family, so that weekly matched
+        // neither prefix below and was dropped from both pools.
         // The id is either the bare bucket, a `:`-joined path ending in it, or a
         // JSON array of strings kept whole inside the id string
         // (`["producer","instance","3p-weekly"]`), whose last element is it.
@@ -227,7 +231,7 @@ public enum AntigravityQuotaGroups {
             bucket = value.id.lowercased().split(separator: ":").last.map(String.init) ?? ""
         }
         if bucket.hasPrefix("gemini-") { return "gemini" }
-        if bucket.hasPrefix("3p-") { return "third-party" }
+        if bucket.hasPrefix("3p-") || bucket.hasPrefix("third-party-") { return "third-party" }
         return nil
     }
 
