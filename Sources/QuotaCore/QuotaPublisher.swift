@@ -47,6 +47,8 @@ public enum QuotaPublisherError: Error, Equatable, Sendable, LocalizedError {
             return "No quota windows with a known remaining percentage to publish."
         case .unauthorized:
             return "Unauthorized (HTTP 401)." + sentenceGap + "Check your Push Token."
+        case .httpStatus(503, _):
+            return "The quota upload server is temporarily unavailable (HTTP 503)."
         case let .httpStatus(status, detail):
             if let detail, !detail.isEmpty {
                 return "Server returned HTTP \(status): \(detail)"
@@ -204,7 +206,12 @@ public actor QuotaPublisher {
             } else if http.statusCode == 401 || http.statusCode == 403 {
                 throw QuotaPublisherError.unauthorized
             } else {
-                let detail = String(data: data.prefix(512), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Gateway/server error bodies may be entire HTML pages or
+                // internal diagnostics. Neither belongs in sync status.
+                let body = String(data: data.prefix(512), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail = http.statusCode >= 500 || http.mimeType == "text/html"
+                    || body?.hasPrefix("<") == true ? nil : body
                 throw QuotaPublisherError.httpStatus(http.statusCode, detail)
             }
         } catch let err as QuotaPublisherError {

@@ -1366,6 +1366,18 @@ func glanceMeterPair(for row: DisplaySection, now: Date) -> GlanceMeterPair {
     }
     let short = snapshot(pair.short) ?? anchor
     let long = snapshot(pair.long)
+    // Muse Code can still report its last 5h reading as due while its
+    // weekly reading remains current. Pair the two known allowances rather
+    // than moving the due 5h meter into the disclosure. The regular chooser
+    // still wins whenever it finds a current short window.
+    if row.providerKey == "muse-code", long == nil, reportsWeeklyCadence(short),
+       short.remainingPercent != nil,
+       let fiveHour = eligible.filter({
+           glanceMeterCaption($0) == "5h" && $0.remainingPercent != nil
+               && !$0.window.isSubModelLimit && glanceSameAccount($0, short)
+       }).max(by: { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }) {
+        return GlanceMeterPair(short: fiveHour, long: short)
+    }
     return GlanceMeterPair(short: short, long: long)
 }
 
@@ -2038,6 +2050,13 @@ func glanceExpandedLines(for row: DisplaySection, now: Date) -> [GlanceMeterLine
             return left == right ? lhs.offset < rhs.offset : left < right
         }.map(\.element)
         let displayLabel = windows.first.map(glanceLineLabel) ?? label
+        // A Claude model's weekly meter belongs under the actual headline
+        // weekly meter, which moves to the first column when displayed alone.
+        if row.providerKey == "anthropic", windows.count == 1, let window = windows.first,
+           window.window.isSubModelLimit, reportsWeeklyCadence(window),
+           let first = pair.short, reportsWeeklyCadence(first) {
+            return [GlanceMeterLine(label: displayLabel, short: window, long: nil)]
+        }
         return glanceMeterLines(label: displayLabel, windows: windows, now: now)
     }
 }

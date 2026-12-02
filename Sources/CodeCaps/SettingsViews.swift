@@ -79,6 +79,15 @@ struct SettingsMenuBarPage: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if model.menuBarQuotaSelection == MonitorModel.menuBarRotationPreset {
+                    MenuBarRotationSettings(model: model)
+                }
+
+                Toggle("Style Percentages By Pace", isOn: $model.menuBarPaceFont)
+                Text("Bold when usage is running fast for the quota window, lighter when it is running slow.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 Picker("Menu Bar Mark", selection: $model.menuBarMarkStyle) {
                     ForEach(MenuBarMarkStyle.allCases) { Text($0.title).tag($0) }
                 }
@@ -105,8 +114,7 @@ struct SettingsMenuBarPage: View {
                                          style: model.markStyle(for: previewKey))
                         }
                         if model.menuBarStyle != .symbolOnly {
-                            Text(model.menuBarTitle.isEmpty ? "—" : model.menuBarTitle)
-                                .font(.subheadline.weight(.medium).monospacedDigit())
+                            pacePreview
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -202,7 +210,48 @@ struct SettingsMenuBarPage: View {
             }
         }
     }
+
+    private var pacePreview: some View {
+        let parts = model.menuBarPercentageParts
+        return HStack(spacing: 0) {
+            if parts.isEmpty {
+                Text("—")
+            }
+            ForEach(parts.indices, id: \.self) { index in
+                if index > 0 { Text(" / ") }
+                Text(parts[index].text)
+                    .fontWeight(parts[index].pace == .usingFast ? .bold
+                                : parts[index].pace == .usingSlowly ? .light : .regular)
+            }
+        }
+        .font(.subheadline.monospacedDigit())
+    }
+
 }
+
+private struct MenuBarRotationSettings: View {
+    @ObservedObject var model: MonitorModel
+
+    var body: some View {
+        Stepper(value: $model.menuBarRotationInterval, in: MonitorModel.menuBarRotationRange) {
+            LabeledContent("Time Per Quota", value: "\(model.menuBarRotationInterval) sec")
+        }
+        DisclosureGroup("Choose Quotas (\(model.menuBarRotationEntries.count) selected)") {
+            let options = model.menuBarRotationOptions
+            if options.isEmpty {
+                Text("No current quota readings.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(options) { option in
+                Toggle(option.label, isOn: Binding(
+                    get: { model.menuBarRotationEntries.contains { $0.id == option.id } },
+                    set: { model.setMenuBarRotationEntry(option, enabled: $0) }
+                ))
+            }
+        }
+    }
+}
+
 
 private struct PipRowDropDelegate: DropDelegate {
     let targetRow: DisplaySection
