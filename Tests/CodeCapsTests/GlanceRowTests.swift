@@ -120,6 +120,11 @@ final class GlanceRowTests: XCTestCase {
 
     // MARK: Status text
 
+    func testQuotaUploadGatewayErrorDoesNotDisplayHTML() {
+        let error = QuotaPublisherError.httpStatus(503, "<!DOCTYPE html><title>Site not available</title>")
+        XCTAssertEqual(error.localizedDescription, "The quota upload server is temporarily unavailable (HTTP 503).")
+    }
+
     func testStatusTextNamesTheProblemInAFewWords() {
         XCTAssertEqual(glanceRowStatusText(issue: ClaudeLoginState.signedOut.issue, hasWindows: false), "Claude Code sign-in needed")
         XCTAssertEqual(glanceRowStatusText(issue: ClaudeLoginState.needsPermission.issue, hasWindows: false),
@@ -162,11 +167,12 @@ final class GlanceExpandedLineTests: XCTestCase {
     private let iso = ISO8601DateFormatter()
 
     private func window(_ id: String, provider: String = "minimax", label: String, token: String?,
-                        remaining: Double = 50, resetIn: TimeInterval = 3_600, model: String? = nil) -> QuotaWindow {
+                        remaining: Double = 50, resetIn: TimeInterval = 3_600, model: String? = nil,
+                        observedAgo: TimeInterval = 0) -> QuotaWindow {
         QuotaWindow(id: id, provider: provider, providerKey: provider, modelId: model, label: label,
                     remainingPercent: remaining,
                     resetAt: iso.string(from: now.addingTimeInterval(resetIn)),
-                    window: token, occurredAt: iso.string(from: now))
+                    window: token, occurredAt: iso.string(from: now.addingTimeInterval(-observedAgo)))
     }
 
     private func row(_ windows: [QuotaWindow]) -> DisplaySection {
@@ -401,6 +407,31 @@ final class GlanceExpandedLineTests: XCTestCase {
         XCTAssertEqual(lines.count, 1)
         XCTAssertEqual(lines.first?.long?.window.id, "local-mac:antigravity-summary:gemini-argon-wtu-weekly")
         XCTAssertEqual(lines.first?.long?.remainingPercent, 0)
+    }
+
+    func testFableLinesUpUnderClaudeWeeklyWhenClaudeHasNoFiveHourMeter() {
+        let weekly = window("seven_day", provider: "anthropic", label: "7-day window",
+                            token: "7d", remaining: 93, resetIn: 6 * 86_400)
+        let fable = window("seven_day_fable", provider: "anthropic", label: "7-day window",
+                           token: "7d", remaining: 100, resetIn: 6 * 86_400, model: "fable")
+        let claude = row([weekly, fable])
+        XCTAssertEqual(glanceMeterPair(for: claude, now: now).short?.window.id, weekly.id)
+        let lines = glanceExpandedLines(for: claude, now: now)
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines.first?.short?.window.id, fable.id)
+        XCTAssertNil(lines.first?.long)
+    }
+
+    func testMuseCodeKeepsItsDueFiveHourMeterBesideTheCurrentWeek() {
+        let due = window("muse-code:five_hour", provider: "muse-code", label: "5-hour window",
+                         token: "5h", remaining: 100, resetIn: -3_600, observedAgo: 14_400)
+        let weekly = window("muse-code:seven_day", provider: "muse-code", label: "7-day window",
+                            token: "7d", remaining: 100, resetIn: 4 * 86_400)
+        let muse = row([weekly, due])
+        let pair = glanceMeterPair(for: muse, now: now)
+        XCTAssertEqual(pair.short?.window.id, due.id)
+        XCTAssertEqual(pair.long?.window.id, weekly.id)
+        XCTAssertTrue(glanceExpandedLines(for: muse, now: now).isEmpty)
     }
 
     func testClaudeWithFableAtZeroKeepsPrimaryHeadlineMetersAndIsExpandable() {
