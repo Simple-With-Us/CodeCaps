@@ -148,6 +148,24 @@ struct FleetGroup: Identifiable, Equatable {
     let rows: [DisplaySection]
 }
 
+struct MenuBarRotationEntry: Codable, Identifiable, Equatable {
+    let id: String
+    let label: String
+}
+
+enum MenuBarQuotaPace: Equatable {
+    case neutral, usingSlowly, usingFast
+
+    static func measured(remaining: Double, elapsed: Double?) -> Self {
+        guard let elapsed, elapsed > 0, elapsed < 1 else { return .neutral }
+        let delta = remaining - (1 - elapsed) * 100
+        // Ignore rounding noise around exact pace.
+        if delta > 1 { return .usingSlowly }
+        if delta < -1 { return .usingFast }
+        return .neutral
+    }
+}
+
 @MainActor
 final class MonitorModel: ObservableObject {
     @Published var glanceAttachedToMenuBar: Bool {
@@ -415,8 +433,31 @@ final class MonitorModel: ObservableObject {
         alarmManager.alertHistory
     }
     @Published var menuBarQuotaSelection: String {
-        didSet { defaults.set(menuBarQuotaSelection, forKey: "menuBarQuotaSelection") }
+        didSet {
+            defaults.set(menuBarQuotaSelection, forKey: "menuBarQuotaSelection")
+            if oldValue != menuBarQuotaSelection { restartMenuBarRotation() }
+        }
     }
+    @Published var menuBarPaceFont: Bool {
+        didSet { defaults.set(menuBarPaceFont, forKey: "menuBarPaceFont") }
+    }
+    static let menuBarRotationPreset = "rotate_selected"
+    static let menuBarRotationRange = 2...120
+    @Published var menuBarRotationInterval: Int {
+        didSet {
+            defaults.set(menuBarRotationInterval, forKey: "menuBarRotationInterval")
+            if oldValue != menuBarRotationInterval { restartMenuBarRotation() }
+        }
+    }
+    @Published private(set) var menuBarRotationEntries: [MenuBarRotationEntry] {
+        didSet {
+            defaults.set(try? JSONEncoder().encode(menuBarRotationEntries), forKey: "menuBarRotationEntries")
+            restartMenuBarRotation()
+        }
+    }
+    @Published private var menuBarRotationIndex = 0
+    private var menuBarRotationTimer: Timer?
+
     @Published var viewLayout: QuotaViewLayout {
         didSet { defaults.set(viewLayout.rawValue, forKey: "quotaViewLayout") }
     }
@@ -809,6 +850,11 @@ final class MonitorModel: ObservableObject {
         anomalyPeakMultiplier = defaults.object(forKey: "anomalyPeakMultiplier") as? Double
             ?? BurnRateMonitor.recommendedPeakMultiplier
         menuBarQuotaSelection = defaults.string(forKey: "menuBarQuotaSelection") ?? "smart_pair"
+        menuBarPaceFont = defaults.bool(forKey: "menuBarPaceFont")
+        let storedRotationInterval = defaults.integer(forKey: "menuBarRotationInterval")
+        menuBarRotationInterval = Self.menuBarRotationRange.contains(storedRotationInterval) ? storedRotationInterval : 10
+        menuBarRotationEntries = defaults.data(forKey: "menuBarRotationEntries")
+            .flatMap { try? JSONDecoder().decode([MenuBarRotationEntry].self, from: $0) } ?? []
         if let alertData = defaults.data(forKey: "runawayAlertHistory"),
            let history = try? JSONDecoder().decode([RunawayAlertRecord].self, from: alertData) {
             runawayAlertHistory = history
@@ -1057,6 +1103,7 @@ final class MonitorModel: ObservableObject {
             (id: "smart_pair", label: "Smart Pair"),
             (id: "auto_lowest_active", label: "Lowest active quota"),
             (id: "auto_lowest", label: "Lowest quota"),
+            (id: Self.menuBarRotationPreset, label: "Rotate selected quotas"),
         ]
     }
 
@@ -1093,6 +1140,65 @@ final class MonitorModel: ObservableObject {
         return result
     }
 
+    var menuBarRotationOptions: [MenuBarRotationEntry] {
+        let available = Set(freshWindows.filter { $0.remainingPercent != nil }.map(\.window.id))
+        var seen = Set<String>()
+        let current = menuBarIndividualWindowOptions.compactMap { option -> MenuBarRotationEntry? in
+            guard available.contains(option.id), seen.insert(option.id).inserted else { return nil }
+            return MenuBarRotationEntry(id: option.id, label: option.label)
+        }
+        let unavailable = menuBarRotationEntries.filter { !seen.contains($0.id) }
+            .map { MenuBarRotationEntry(id: $0.id, label: $0.label + " (unavailable)") }
+        return current + unavailable
+    }
+
+    func setMenuBarRotationEntry(_ option: MenuBarRotationEntry, enabled: Bool) {
+        let contains = menuBarRotationEntries.contains { $0.id == option.id }
+        guard contains != enabled else { return }
+        if enabled {
+            menuBarRotationEntries.append(option)
+        } else {
+            menuBarRotationEntries.removeAll { $0.id == option.id }
+        }
+    }
+
+    func advanceMenuBarRotation() {
+        let count = menuBarRotationTargets.count
+        guard count > 1 else { return }
+        menuBarRotationIndex = (menuBarRotationIndex + 1) % count
+    }
+
+    private var menuBarRotationTargets: [QuotaWindowSnapshot] {
+        var current: [String: QuotaWindowSnapshot] = [:]
+        for snapshot in freshWindows where snapshot.remainingPercent != nil {
+            if current[snapshot.window.id] == nil { current[snapshot.window.id] = snapshot }
+        }
+        var seen = Set<String>()
+        return menuBarRotationEntries.compactMap { entry in
+            guard seen.insert(entry.id).inserted else { return nil }
+            return current[entry.id]
+        }
+    }
+
+    private func restartMenuBarRotation() {
+        menuBarRotationTimer?.invalidate()
+        menuBarRotationTimer = nil
+        if menuBarRotationIndex != 0 { menuBarRotationIndex = 0 }
+        guard hasStarted, menuBarQuotaSelection == Self.menuBarRotationPreset,
+              menuBarRotationEntries.count > 1 else { return }
+        let interval = min(max(menuBarRotationInterval, Self.menuBarRotationRange.lowerBound),
+                           Self.menuBarRotationRange.upperBound)
+        let timer = Timer(timeInterval: TimeInterval(interval), repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.hasStarted, self.menuBarQuotaSelection == Self.menuBarRotationPreset else { return }
+                self.advanceMenuBarRotation()
+            }
+        }
+        timer.tolerance = TimeInterval(interval) * 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        menuBarRotationTimer = timer
+    }
+
     /// All individual quotas available for pinning to the menu bar.
     var availableMenuBarQuotas: [(id: String, label: String)] {
         var result = menuBarAutomaticOptions + menuBarPlatformPairOptions + menuBarPlatformSingleOptions + menuBarIndividualWindowOptions
@@ -1120,6 +1226,9 @@ final class MonitorModel: ObservableObject {
     /// The one or two readings represented by the current menu-bar preset.
     var menuBarTargetSnapshots: [QuotaWindowSnapshot] {
         switch menuBarQuotaSelection {
+        case Self.menuBarRotationPreset:
+            let targets = menuBarRotationTargets
+            return targets.isEmpty ? [] : [targets[menuBarRotationIndex % targets.count]]
         case "most_urgent_5h":
             return [pickMenuBarTarget(from: freshWindows.filter { !$0.window.isSubModelLimit }.filter(isFiveHourMenuBarWindow))].compactMap { $0 }
         case "most_urgent_weekly":
@@ -1264,12 +1373,20 @@ final class MonitorModel: ObservableObject {
         }
     }
 
+    var menuBarPercentageParts: [(text: String, pace: MenuBarQuotaPace)] {
+        menuBarTargetSnapshots.compactMap { snapshot in
+            guard let remaining = snapshot.remainingPercent else { return nil }
+            let pace: MenuBarQuotaPace = menuBarPaceFont
+                ? .measured(remaining: remaining, elapsed: snapshot.elapsedFraction(now: now))
+                : .neutral
+            return ("\(Int(remaining.rounded()))%", pace)
+        }
+    }
+
     var menuBarTitle: String {
         guard menuBarStyle != .symbolOnly else { return "" }
-        let values = menuBarTargetSnapshots.compactMap(\.remainingPercent)
-        guard !values.isEmpty else { return "—" }
-        let formatted = values.map { "\(Int($0.rounded()))%" }
-        return formatted.joined(separator: " / ")
+        let values = menuBarPercentageParts.map(\.text)
+        return values.isEmpty ? "—" : values.joined(separator: " / ")
     }
 
     // MARK: - Source ranking
@@ -1644,6 +1761,8 @@ final class MonitorModel: ObservableObject {
     /// Clear user-facing explanation for each menu-bar preset.
     func menuBarQuotaDescription(for selection: String) -> String {
         switch selection {
+        case Self.menuBarRotationPreset:
+            return "Cycles through the selected quotas in the order you add them, skipping unavailable readings."
         case "smart_pair":
             return "Automatically monitors the most urgent platform across all sources.  If that platform reports both short and weekly quotas, displays both side by side (e.g. 0% / 65%)."
         case "auto_lowest_active":
@@ -1736,6 +1855,7 @@ final class MonitorModel: ObservableObject {
         // old filesystem writes race newer snapshots. Do not reopen admission.
         guard !snapshotWritesClosedForTermination else { return }
         hasStarted = true
+        restartMenuBarRotation()
         refresh()
         scheduleSourceTimers()
         clockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -1764,6 +1884,7 @@ final class MonitorModel: ObservableObject {
     func stop() {
         planMetadataExportTask?.cancel()
         hasStarted = false
+        restartMenuBarRotation()
         revision += 1
         request?.cancel()
         request = nil

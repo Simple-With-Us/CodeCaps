@@ -533,6 +533,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Configure title
         if style == .symbolOnly {
             button.title = ""
+        } else if model.menuBarPaceFont, !model.menuBarPercentageParts.isEmpty {
+            let baseSize = button.font?.pointSize ?? NSFont.systemFontSize
+            let regular = NSFont.monospacedDigitSystemFont(ofSize: baseSize, weight: .regular)
+            let attributed = NSMutableAttributedString(string: " ", attributes: [.font: regular])
+            for (index, part) in model.menuBarPercentageParts.enumerated() {
+                if index > 0 {
+                    attributed.append(NSAttributedString(string: " / ", attributes: [.font: regular]))
+                }
+                let weight: NSFont.Weight = part.pace == .usingFast ? .bold
+                    : part.pace == .usingSlowly ? .light : .regular
+                let font = NSFont.monospacedDigitSystemFont(ofSize: baseSize, weight: weight)
+                attributed.append(NSAttributedString(string: part.text, attributes: [.font: font]))
+            }
+            button.attributedTitle = attributed
         } else {
             button.title = " \(title)"
         }
