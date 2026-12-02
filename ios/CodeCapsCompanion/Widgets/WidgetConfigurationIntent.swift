@@ -139,6 +139,57 @@ public struct WidgetPlanQuery: EntityQuery {
     }
 }
 
+// MARK: - Individual Quota Picker
+
+public struct WidgetQuotaEntity: AppEntity, Hashable {
+    public static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Quota")
+    public static var defaultQuery = WidgetQuotaQuery()
+
+    public let id: String
+    let title: String
+    let subtitle: String
+
+    public var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(
+            title: LocalizedStringResource(stringLiteral: title),
+            subtitle: LocalizedStringResource(stringLiteral: subtitle)
+        )
+    }
+}
+
+public struct WidgetQuotaQuery: EntityQuery {
+    public init() {}
+
+    public func entities(for identifiers: [String]) async throws -> [WidgetQuotaEntity] {
+        let available = Self.currentQuotas()
+        let byID = Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Keep a saved selection through temporary gaps in the shared cache.
+        return identifiers.map {
+            byID[$0] ?? WidgetQuotaEntity(id: $0, title: "Saved Quota", subtitle: "Reading Unavailable")
+        }
+    }
+
+    public func suggestedEntities() async throws -> [WidgetQuotaEntity] {
+        Self.currentQuotas()
+    }
+
+    private static func currentQuotas() -> [WidgetQuotaEntity] {
+        var seen = Set<String>()
+        return WidgetSnapshotStore.readSnapshot().platforms.flatMap { platform in
+            platform.windows.compactMap { window in
+                let id = platform.quotaChoiceID(for: window)
+                guard seen.insert(id).inserted else { return nil }
+                let planTitle = platform.providerKey == "google-antigravity"
+                    ? "\(platform.title) (\(platform.subtitle))" : platform.title
+                let label = window.isExtraAllowance ? "Extra" : window.label
+                let subtitle = window.isModelDetail && !window.cadenceToken.isEmpty
+                    ? "\(label) (\(window.cadenceToken))" : label
+                return WidgetQuotaEntity(id: id, title: planTitle, subtitle: subtitle)
+            }
+        }
+    }
+}
+
 // MARK: - The Configuration Intent
 
 /// The whole widget edit sheet.
@@ -157,6 +208,10 @@ public struct SelectQuotaIntent: WidgetConfigurationIntent {
     @Parameter(title: "Plan")
     public var plan: WidgetPlanEntity?
 
+    /// Specific selections override Plan; leaving this empty keeps the current behavior.
+    @Parameter(title: "Quotas", description: "Select individual quotas for this widget. Leave empty to use Plan and Window Shown.")
+    public var quotas: [WidgetQuotaEntity]?
+
     /// One plan per row, or two.
     @Parameter(title: "Plans Per Row", default: .onePlanPerRow)
     public var rowLayout: WidgetRowLayout
@@ -173,7 +228,7 @@ public struct SelectQuotaIntent: WidgetConfigurationIntent {
     public var detailLevel: WidgetDetailLevel
 
     public static var parameterSummary: some ParameterSummary {
-        Summary("Show \(\.$plan) \(\.$rowLayout) with \(\.$quotasPerProvider) (\(\.$windowPick)) \(\.$detailLevel)")
+        Summary("Show \(\.$quotas) or \(\.$plan) \(\.$rowLayout) with \(\.$quotasPerProvider) (\(\.$windowPick)) \(\.$detailLevel)")
     }
 }
 
@@ -239,6 +294,9 @@ public struct CodeCapsIntentProvider: AppIntentTimelineProvider {
         _ platforms: [WidgetPlatformItem],
         by configuration: SelectQuotaIntent
     ) -> [WidgetPlatformItem] {
+        if let quotas = configuration.quotas, !quotas.isEmpty {
+            return WidgetPresentation.filterSelectedQuotas(platforms, ids: Set(quotas.map(\.id)))
+        }
         guard let wanted = configuration.plan?.id else { return platforms }
         // Empty when the configured plan is gone: falling back to every
         // platform would resurrect a deleted plan as an unconfigured widget.

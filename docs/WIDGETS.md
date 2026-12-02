@@ -4,6 +4,17 @@ CodeCaps widgets display real quota readings from the app's shared cache.  They 
 
 For quota bars on arbitrary websites (HTML or JavaScript embeds), see [`PUBLIC-EMBED.md`](PUBLIC-EMBED.md).  That work belongs on Usage Monitor, not in WidgetKit.
 
+## Choose Quotas
+
+Touch and hold a widget and choose **Edit Widget → Quotas**. Pick the individual
+quota windows you want, such as MiniMax 5h and Claude 7d. Choices belong to this
+widget, not the app dashboard or the other widgets. Clear Quotas to use the
+existing Plan and Window Shown options. Small, focus, and Lock Screen widgets
+still have room for fewer readings than the large overview.
+
+The picker lists the last synced quotas. A temporarily unavailable choice stays
+saved, and the widget does not substitute a quota you did not choose.
+
 ## Data Flow
 
 On macOS, the running CodeCaps host writes a dedicated widget snapshot to the Mac App Group container.  The snapshot includes merged local and pulled quota windows, plus custom marks.  It is separate from the local BotFleet handoff at `~/Library/Application Support/Usage Monitor/quota-windows.json`, which remains local-reader data.  The host asks WidgetKit to reload timelines after a successful shared-cache write.

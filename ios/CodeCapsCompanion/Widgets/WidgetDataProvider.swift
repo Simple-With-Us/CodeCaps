@@ -47,7 +47,11 @@ public struct CodeCapsWidgetEntry: TimelineEntry {
     /// A presentation scope, not an account identity. Identical configurations
     /// share the selected detail and the Back action clears only this scope.
     public var detailScope: String {
-        [configuration?.plan?.id ?? "all", rowLayout.rawValue,
+        let selection = configuration?.quotas?.map(\.id).sorted() ?? []
+        let target = selection.isEmpty
+            ? configuration?.plan?.id ?? "all"
+            : "quotas:" + selection.map { "\($0.utf8.count):\($0)" }.joined()
+        return [target, rowLayout.rawValue,
          quotasPerProvider.rawValue, windowPick.rawValue, detailLevel.rawValue].joined(separator: "|")
     }
     /// The small widget gets its own scope so a tap there never changes what
