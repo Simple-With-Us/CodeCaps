@@ -48,7 +48,11 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     /// The qualifier is resolved by the platform item that owns the sibling
     /// windows, because a lone bar printing "7d weekly" says the same thing
     /// twice (owner 2026-10-21).
-    public let barQualifier: String
+    private let explicitBarQualifier: String
+    private var generatedBarQualifier = ""
+    public var barQualifier: String {
+        explicitBarQualifier.isEmpty ? generatedBarQualifier : explicitBarQualifier
+    }
     /// The producer's own window token, exactly as it arrived, or nil when the
     /// payload carried none.  The formatted cadence cannot stand in for it:  a
     /// billing cycle reads "1-month" like a monthly quota meter does, and only
@@ -92,7 +96,7 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
         self.isExhausted = isExhausted
         self.isMasked = isMasked
         self.observedAt = observedAt
-        self.barQualifier = barQualifier
+        self.explicitBarQualifier = barQualifier
         self.rawWindowToken = rawWindowToken
         self.wireLabel = wireLabel
         self.quotaUnit = quotaUnit
@@ -178,25 +182,10 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
 
     /// A copy of this window that prints the given qualifier in its caption
     /// row.  The platform item calls this once it knows the sibling windows.
-    func withBarQualifier(_ qualifier: String) -> WidgetWindowItem {
-        WidgetWindowItem(
-            id: id,
-            label: label,
-            cadence: cadence,
-            remainingPercent: remainingPercent,
-            resetAt: resetAt,
-            isExhausted: isExhausted,
-            isMasked: isMasked,
-            observedAt: observedAt,
-            barQualifier: qualifier,
-            isExtraAllowance: isExtraAllowance,
-            isSupplementaryVideoQuota: isSupplementaryVideoQuota,
-            isModelDetail: isModelDetail,
-            absoluteRemaining: absoluteRemaining,
-            rawWindowToken: rawWindowToken,
-            wireLabel: wireLabel,
-            quotaUnit: quotaUnit
-        )
+    fileprivate func resolvingBarQualifier(_ qualifier: String) -> WidgetWindowItem {
+        var copy = self
+        copy.generatedBarQualifier = qualifier
+        return copy
     }
 
     /// `Resets in 12d 22m`, or an empty string when the provider reports no reset.
@@ -348,7 +337,9 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
     /// twice.  The resolution lives here, where the sibling windows are
     /// known, and not on the single window (owner 2026-10-21).
     private static func windowsResolvingBarQualifiers(_ windows: [WidgetWindowItem]) -> [WidgetWindowItem] {
-        guard windows.count > 1 else { return windows }
+        guard windows.count > 1 else {
+            return windows.map { $0.resolvingBarQualifier("") }
+        }
         let qualifiers = QuotaWindowVocabulary.barQualifiers(
             forBars: windows.map {
                 QuotaWindowVocabulary.BarCaption(
@@ -358,14 +349,7 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
                 )
             }
         )
-        return windows.indices.map { index in
-            // A caller that named the qualifier keeps it.  The sibling
-            // resolution only fills in a qualifier the caller left blank, so
-            // the public `barQualifier:` parameter does not silently vanish on
-            // a platform with two or more windows (Kody review 2026-10-21).
-            let qualifier = qualifiers[index].isEmpty ? windows[index].barQualifier : qualifiers[index]
-            return windows[index].withBarQualifier(qualifier)
-        }
+        return windows.indices.map { windows[$0].resolvingBarQualifier(qualifiers[$0]) }
     }
 
     public var displayPercent: String {

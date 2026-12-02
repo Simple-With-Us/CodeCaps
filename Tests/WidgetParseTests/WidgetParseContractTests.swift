@@ -67,6 +67,22 @@ final class WidgetParseContractTests: XCTestCase {
         XCTAssertEqual(modelOnly.controllingWindow()?.id, detail.id)
     }
 
+    func testWidgetSelectionRecomputesGeneratedButPreservesExplicitQualifiers() throws {
+        let weekly = WidgetWindowItem(id: "weekly", label: "Free weekly limit", cadence: "7d",
+                                      remainingPercent: 70, resetAt: nil)
+        let bonus = WidgetWindowItem(id: "bonus", label: "Additional tokens", cadence: "7d",
+                                     remainingPercent: 80, resetAt: nil, barQualifier: "custom")
+        let plan = WidgetPlatformItem(id: "example", providerKey: "example", title: "Example",
+                                      subtitle: "", remainingPercent: 70, resetAt: nil,
+                                      windows: [weekly, bonus])
+        XCTAssertFalse(plan.windows[0].barQualifier.isEmpty)
+        XCTAssertEqual(plan.windows[1].barQualifier, "custom")
+        let first = WidgetPresentation.filterSelectedQuotas([plan], ids: [plan.quotaChoiceID(for: weekly)])
+        XCTAssertEqual(try XCTUnwrap(first.first?.windows.first).barQualifier, "")
+        let second = WidgetPresentation.filterSelectedQuotas([plan], ids: [plan.quotaChoiceID(for: bonus)])
+        XCTAssertEqual(try XCTUnwrap(second.first?.windows.first).barQualifier, "custom")
+    }
+
     func testWidgetQuotaChoiceSurvivesProducerChangeAndReset() {
         let first = WidgetWindowItem(id: #"["producer","mac","general"]"#, label: "Weekly cap", cadence: "7d",
                                      remainingPercent: 20, resetAt: Date(timeIntervalSince1970: 1_800_000_000))
