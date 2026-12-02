@@ -9,10 +9,12 @@ final class CompanionDashboardTests: XCTestCase {
             remainingPercent: 52, resetAt: now.addingTimeInterval(3_600), reportedAt: now.addingTimeInterval(-60))
         let newer = CompanionWindowItem(id: "grok-bot:gbu-weekly", label: "7-day window", cadence: "7d",
             remainingPercent: 51, resetAt: now.addingTimeInterval(3_600), reportedAt: now)
-        let item = platform("grok-bot", [first, newer])
+        let other = CompanionWindowItem(id: "grok-bot:short", label: "5-hour window", cadence: "5h",
+            remainingPercent: 72, resetAt: now.addingTimeInterval(3_600), reportedAt: now)
+        let item = platform("grok-bot", [first, newer, other])
         XCTAssertEqual(item.cardShortWindow(scope: .allSources, now: now)?.window.id, newer.id)
         XCTAssertNil(item.cardLongWindow(scope: .allSources, now: now))
-        XCTAssertEqual(item.cardWindows(scope: .allSources, now: now).count, 2)
+        XCTAssertEqual(Set(item.cardWindows(scope: .allSources, now: now).map(\.id)), Set([first.id, newer.id, other.id]))
     }
 
     func testXAIOmitsOnlyTheOutOfDateSecondaryMeterFromTheHeadline() {
@@ -22,12 +24,16 @@ final class CompanionDashboardTests: XCTestCase {
         let old = CompanionWindowItem(id: "xai:other", label: "Other limit", cadence: "Other limit",
             remainingPercent: 81, resetAt: nil, reportedAt: now.addingTimeInterval(-86_400))
         let current = CompanionWindowItem(id: old.id, label: old.label, cadence: old.cadence,
-            remainingPercent: 81, resetAt: nil, reportedAt: now)
+            remainingPercent: 81, resetAt: nil, reportedAt: now.addingTimeInterval(60))
+        let future = CompanionWindowItem(id: old.id, label: old.label, cadence: old.cadence,
+            remainingPercent: 81, resetAt: nil,
+            reportedAt: now.addingTimeInterval(QuotaFreshnessRule.maximumFutureSkew + 1))
         let oldItem = platform("xai", [week, old])
         XCTAssertEqual(oldItem.cardShortWindow(scope: .allSources, now: now)?.window.id, week.id)
         XCTAssertNil(oldItem.cardLongWindow(scope: .allSources, now: now))
         XCTAssertTrue(oldItem.cardWindows(scope: .allSources, now: now).contains(old))
         XCTAssertEqual(platform("xai", [week, current]).cardLongWindow(scope: .allSources, now: now)?.window.id, current.id)
+        XCTAssertNil(platform("xai", [week, future]).cardLongWindow(scope: .allSources, now: now))
     }
 
     func testMuseAssistExtraIsRecognizedAfterItsLabelWasNormalized() {

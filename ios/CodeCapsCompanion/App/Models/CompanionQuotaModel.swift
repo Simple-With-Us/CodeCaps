@@ -681,8 +681,8 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
             if leftCurrent != rightCurrent { return !leftCurrent && rightCurrent }
             return (lhs.window.reportedAt ?? .distantPast) < (rhs.window.reportedAt ?? .distantPast)
         }) {
-            // Multiple reports of the Bot's weekly allowance are not separate meters.
-            // Keep the raw readings for history and source inspection.
+            // Grok Bot's card intentionally shows one bar. Keep any other
+            // allowances visible in the details and history, not on this card.
             return [best]
         }
         if providerKey == "xai", weekly.contains(where: { Self.isCurrentMeter($0.window, now: now) }) {
@@ -695,7 +695,8 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
     }
 
     private static func isCurrentMeter(_ window: CompanionWindowItem, now: Date) -> Bool {
-        guard let reportedAt = window.reportedAt, reportedAt <= now else { return false }
+        guard let reportedAt = window.reportedAt,
+              reportedAt <= now.addingTimeInterval(QuotaFreshnessRule.maximumFutureSkew) else { return false }
         return window.staleReadingCue(now: now) == nil
             && !QuotaFreshnessRule.isDeadCopy(observedAt: reportedAt, resetAt: window.resetAt, now: now)
     }

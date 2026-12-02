@@ -62,8 +62,10 @@ final class CompanionModelTests: XCTestCase {
         // The headline's reading rule now lives in the shared `CardHeadline`;
         // the card must ask it, and it must keep non-finite readings out.
         XCTAssertTrue(source.contains("return CardHeadline.percent(readings)"))
-        XCTAssertTrue(source.contains("windowToken: window.rawWindowToken,"),
-                      "the headline must pass the producer's own token, not a formatted cadence")
+        XCTAssertTrue(source.contains("isMuseAssistExtra: isExtraAllowance(window)"),
+                      "the headline must share the provider-specific extra allowance rule")
+        XCTAssertTrue(source.contains("id: window.id, cadence: window.rawWindowToken,"),
+                      "the extra allowance rule must use the producer's token, not a formatted cadence")
         XCTAssertTrue(source.contains("rawWindowToken: effectiveWindowToken"),
                       "the window item must carry the shared authoritative token")
         XCTAssertFalse(source.contains("windowToken: nil, label: left.label"),
