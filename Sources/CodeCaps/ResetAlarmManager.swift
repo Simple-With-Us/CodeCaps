@@ -514,7 +514,7 @@ public final class ResetAlarmManager: ObservableObject {
             let providerTitle = first?.providerTitle ?? providerId.capitalized
             // Claude can reconnect hours after the weekly window rolled over. Record the actual
             // boundary, not the time the collector came back, so a fresh-looking push is not sent.
-            let isClaudeScheduled = providerId.lowercased() == "anthropic" && !isVendorReset && !isPlanChange
+            let isClaudeScheduled = ResetAlarmMessage.isScheduledClaudeRollover(group)
             let occurredAt = isClaudeScheduled
                 ? min(now, group.compactMap(\.endedPeriodResetAt).max() ?? now)
                 : now

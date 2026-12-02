@@ -27,7 +27,23 @@ final class ResetAlarmMessageTests: XCTestCase {
             event("5h", period: 5 * 3_600, reason: .nearCap(minimumRemaining: 4)),
         ])
         XCTAssertEqual(content.windowLabels, ["7d", "5h"])
-        XCTAssertEqual(content.body, "The 7d and 5h quota windows rolled over." + sentenceGap + "This is not a claimable limit reset.")
+        XCTAssertEqual(content.body, "The 7d and 5h windows reset." + sentenceGap + "A new week of quota is available.")
+    }
+
+    func testAResetWithoutABoundaryUsesOnlyItsOwnSourceReading() {
+        let signal = event("5h", period: 5 * 3_600, reason: .planChange)
+        let readingTime = Date(timeIntervalSince1970: 123_456)
+        var reading = ResetAlarmObservation(scope: signal.scope, providerId: signal.providerId,
+            providerTitle: signal.providerTitle, windowId: signal.windowId, windowLabel: signal.windowLabel,
+            periodSeconds: signal.periodSeconds, resetAt: nil, remainingPercent: 93, observedAt: readingTime)
+        var unrelated = reading
+        unrelated.scope = "fleet:other"
+        unrelated.observedAt = readingTime.addingTimeInterval(100)
+        XCTAssertFalse(ResetAlarmMessage.isScheduledClaudeRollover([signal]))
+        XCTAssertNil(ResetAlarmMessage.observedOccurrence(for: signal, in: [unrelated]))
+        XCTAssertEqual(ResetAlarmMessage.observedOccurrence(for: signal, in: [unrelated, reading]), readingTime)
+        reading.observedAt = nil
+        XCTAssertNil(ResetAlarmMessage.observedOccurrence(for: signal, in: [reading]))
     }
 
     func testAMonthlyWindowAnnouncesAMonth() {

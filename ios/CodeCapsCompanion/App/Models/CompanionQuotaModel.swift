@@ -3314,10 +3314,11 @@ public final class CompanionQuotaModel: ObservableObject {
     private func evaluateResets(newItems: [CompanionQuotaItem]) {
         let now = Date()
         let before = alarmTracker.state
-        let events = alarmTracker.process(Self.resetAlarmObservations(for: newItems, sourceInstanceId: alertPreferences.sourceInstanceId).filter {
+        let observations = Self.resetAlarmObservations(for: newItems, sourceInstanceId: alertPreferences.sourceInstanceId).filter {
             guard let observedAt = $0.observedAt else { return false }
             return observedAt <= now && now.timeIntervalSince(observedAt) <= FleetSourceDisagreement.alertFreshnessWindow
-        }, now: now)
+        }
+        let events = alarmTracker.process(observations, now: now)
         if alarmTracker.state != before, let data = alarmTracker.state.encoded() {
             sharedDefaults.set(data, forKey: AlarmKeys.trackerState)
         }
@@ -3327,9 +3328,10 @@ public final class CompanionQuotaModel: ObservableObject {
             let provider = newItems.first { $0.id == event.providerId }?.providerKey ?? event.providerId
             let source = CompanionAlertSourcePolicy.instanceId(observationScope: event.scope)
             let eventKey = Self.quotaEventKey(kind: kind, provider: provider, label: event.windowLabel, sourceInstanceId: source)
-            guard !remoteQuotaEvents.contains(eventKey), let occurredAt = event.endedPeriodResetAt else { continue }
+            guard !remoteQuotaEvents.contains(eventKey),
+                  let occurredAt = ResetAlarmMessage.observedOccurrence(for: event, in: observations) else { continue }
             let message = ResetAlarmMessage.content(for: [event])
-            let key = "\(kind.rawValue)|\(event.scope)|\(event.providerId)|\(event.windowLabel)|\(event.endedPeriodResetAt?.timeIntervalSince1970 ?? now.timeIntervalSince1970)"
+            let key = "\(kind.rawValue)|\(event.scope)|\(event.providerId)|\(event.windowLabel)|\(occurredAt.timeIntervalSince1970)"
             deliverAlert(id: key, kind: kind, title: message.title, body: message.body, occurredAt: occurredAt, eventKey: eventKey, sourceInstanceId: source)
         }
     }
