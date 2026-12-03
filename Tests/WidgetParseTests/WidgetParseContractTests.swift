@@ -30,6 +30,70 @@ final class WidgetParseContractTests: XCTestCase {
         return value
     }
 
+    func testWidgetQuotaSelectionIsPerWindowAndDoesNotFallBack() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let quick = WidgetWindowItem(id: "quota", label: "5-hour window", cadence: "5h",
+                                     remainingPercent: 78, resetAt: now.addingTimeInterval(3600))
+        let weekly = WidgetWindowItem(id: "quota", label: "Weekly cap", cadence: "7d",
+                                      remainingPercent: 0, resetAt: now.addingTimeInterval(86400),
+                                      isExhausted: true)
+        let detail = WidgetWindowItem(id: "model", label: "Fable limit", cadence: "7d",
+                                      remainingPercent: 65, resetAt: now.addingTimeInterval(86400),
+                                      isModelDetail: true)
+        let plan = WidgetPlatformItem(id: "claude", providerKey: "anthropic", title: "Claude",
+                                      subtitle: "", remainingPercent: 0, resetAt: weekly.resetAt,
+                                      isExhausted: true, windows: [quick, weekly, detail])
+        let other = WidgetPlatformItem(id: "other", providerKey: "other", title: "Other",
+                                       subtitle: "", remainingPercent: 78, resetAt: quick.resetAt,
+                                       windows: [quick])
+        let all = [plan, other]
+        let quickID = plan.quotaChoiceID(for: quick)
+        let detailID = plan.quotaChoiceID(for: detail)
+        XCTAssertNotEqual(quickID, plan.quotaChoiceID(for: weekly))
+        XCTAssertNotEqual(quickID, other.quotaChoiceID(for: quick))
+        XCTAssertEqual(WidgetPresentation.filterSelectedQuotas(all, ids: []), all)
+        XCTAssertTrue(WidgetPresentation.filterSelectedQuotas(all, ids: ["missing"]).isEmpty)
+        let picked = try XCTUnwrap(WidgetPresentation.filterSelectedQuotas(all, ids: [quickID, "missing"]).first)
+        XCTAssertEqual(picked.windows.map(\.cadence), ["5h"])
+        XCTAssertEqual(picked.remainingPercent, 78)
+        XCTAssertFalse(picked.isExhausted)
+        XCTAssertNil(picked.atCapWindow(now: now))
+
+        let pair = try XCTUnwrap(WidgetPresentation.filterSelectedQuotas(all, ids: [quickID, detailID]).first)
+        XCTAssertEqual(pair.primaryWindows.map(\.label), ["5-hour window", "Fable limit"])
+        XCTAssertEqual(pair.dualWindows(now: now)?.window2.id, detail.id)
+        XCTAssertEqual(pair.planDetailWindows.count, 2)
+        let modelOnly = try XCTUnwrap(WidgetPresentation.filterSelectedQuotas(all, ids: [detailID]).first)
+        XCTAssertEqual(modelOnly.controllingWindow()?.id, detail.id)
+    }
+
+    func testWidgetSelectionRecomputesGeneratedButPreservesExplicitQualifiers() throws {
+        let weekly = WidgetWindowItem(id: "weekly", label: "Free weekly limit", cadence: "7d",
+                                      remainingPercent: 70, resetAt: nil)
+        let bonus = WidgetWindowItem(id: "bonus", label: "Additional tokens", cadence: "7d",
+                                     remainingPercent: 80, resetAt: nil, barQualifier: "custom")
+        let plan = WidgetPlatformItem(id: "example", providerKey: "example", title: "Example",
+                                      subtitle: "", remainingPercent: 70, resetAt: nil,
+                                      windows: [weekly, bonus])
+        XCTAssertFalse(plan.windows[0].barQualifier.isEmpty)
+        XCTAssertEqual(plan.windows[1].barQualifier, "custom")
+        let first = WidgetPresentation.filterSelectedQuotas([plan], ids: [plan.quotaChoiceID(for: weekly)])
+        XCTAssertEqual(try XCTUnwrap(first.first?.windows.first).barQualifier, "")
+        let second = WidgetPresentation.filterSelectedQuotas([plan], ids: [plan.quotaChoiceID(for: bonus)])
+        XCTAssertEqual(try XCTUnwrap(second.first?.windows.first).barQualifier, "custom")
+    }
+
+    func testWidgetQuotaChoiceSurvivesProducerChangeAndReset() {
+        let first = WidgetWindowItem(id: #"["producer","mac","general"]"#, label: "Weekly cap", cadence: "7d",
+                                     remainingPercent: 20, resetAt: Date(timeIntervalSince1970: 1_800_000_000))
+        let later = WidgetWindowItem(id: #"["producer","server","general"]"#, label: "Weekly cap", cadence: "7d",
+                                     remainingPercent: 100, resetAt: Date(timeIntervalSince1970: 1_800_604_800))
+        let plan = WidgetPlatformItem(id: "minimax", providerKey: "minimax", title: "MiniMax",
+                                      subtitle: "", remainingPercent: 20, resetAt: first.resetAt,
+                                      windows: [first])
+        XCTAssertEqual(plan.quotaChoiceID(for: first), plan.quotaChoiceID(for: later))
+    }
+
     func testReportedReadingDateSurvivesGenericWidgetMapping() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let iso = ISO8601DateFormatter()

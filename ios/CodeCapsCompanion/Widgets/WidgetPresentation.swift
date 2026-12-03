@@ -48,7 +48,11 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     /// The qualifier is resolved by the platform item that owns the sibling
     /// windows, because a lone bar printing "7d weekly" says the same thing
     /// twice (owner 2026-10-21).
-    public let barQualifier: String
+    private let explicitBarQualifier: String
+    private var generatedBarQualifier = ""
+    public var barQualifier: String {
+        explicitBarQualifier.isEmpty ? generatedBarQualifier : explicitBarQualifier
+    }
     /// The producer's own window token, exactly as it arrived, or nil when the
     /// payload carried none.  The formatted cadence cannot stand in for it:  a
     /// billing cycle reads "1-month" like a monthly quota meter does, and only
@@ -92,7 +96,7 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
         self.isExhausted = isExhausted
         self.isMasked = isMasked
         self.observedAt = observedAt
-        self.barQualifier = barQualifier
+        self.explicitBarQualifier = barQualifier
         self.rawWindowToken = rawWindowToken
         self.wireLabel = wireLabel
         self.quotaUnit = quotaUnit
@@ -178,25 +182,10 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
 
     /// A copy of this window that prints the given qualifier in its caption
     /// row.  The platform item calls this once it knows the sibling windows.
-    func withBarQualifier(_ qualifier: String) -> WidgetWindowItem {
-        WidgetWindowItem(
-            id: id,
-            label: label,
-            cadence: cadence,
-            remainingPercent: remainingPercent,
-            resetAt: resetAt,
-            isExhausted: isExhausted,
-            isMasked: isMasked,
-            observedAt: observedAt,
-            barQualifier: qualifier,
-            isExtraAllowance: isExtraAllowance,
-            isSupplementaryVideoQuota: isSupplementaryVideoQuota,
-            isModelDetail: isModelDetail,
-            absoluteRemaining: absoluteRemaining,
-            rawWindowToken: rawWindowToken,
-            wireLabel: wireLabel,
-            quotaUnit: quotaUnit
-        )
+    fileprivate func resolvingBarQualifier(_ qualifier: String) -> WidgetWindowItem {
+        var copy = self
+        copy.generatedBarQualifier = qualifier
+        return copy
     }
 
     /// `Resets in 12d 22m`, or an empty string when the provider reports no reset.
@@ -238,17 +227,53 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
     /// Server-supplied fallback window label (Phase 2 backend manifest).
     public let defaultWindowLabel: String?
     public let planMetadata: PlanMetadata?
+    private let usesExplicitQuotaSelection: Bool
+
+    /// Match the allowance, not its current collector, reading, or reset time.
+    public func quotaChoiceID(for window: WidgetWindowItem) -> String {
+        let series = WidgetPresentation.normalizedAllowanceSeries(
+            providerKey: providerKey, series: WidgetPresentation.allowanceSeries(forWireId: window.id)
+        )
+        let cadence = WidgetPresentation.canonicalWireCadence(
+            wireCadence: "", windowToken: window.rawWindowToken ?? window.cadence,
+            label: window.wireLabel ?? window.label, resetAt: nil
+        )
+        let kind = window.isSupplementaryVideoQuota ? "video" : (window.isModelDetail ? "model" : "plan")
+        return [id, kind, series, cadence].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    fileprivate func selectingQuotas(_ ids: Set<String>) -> Self? {
+        var seen = Set<String>()
+        let chosen = windows.filter {
+            let key = quotaChoiceID(for: $0)
+            return ids.contains(key) && seen.insert(key).inserted
+        }
+        guard !chosen.isEmpty else { return nil }
+        let visible = chosen.filter { !$0.isMasked }
+        let lead = (visible.isEmpty ? chosen : visible).min {
+            ($0.remainingPercent ?? 100, $0.resetAt ?? .distantFuture)
+                < ($1.remainingPercent ?? 100, $1.resetAt ?? .distantFuture)
+        }
+        return Self(
+            id: id, providerKey: providerKey, title: title, subtitle: subtitle,
+            remainingPercent: lead?.remainingPercent, resetAt: lead?.resetAt,
+            isExhausted: lead?.isExhausted ?? false, isMasked: lead?.isMasked ?? false,
+            windows: chosen, iconHint: iconHint, defaultWindowLabel: defaultWindowLabel,
+            planMetadata: planMetadata, usesExplicitQuotaSelection: true
+        )
+    }
 
     /// The plan's own meters.  Per-model details (Fable, Argon) and
     /// supplementary video allowances sit beside the plan, not inside it, so
     /// a detail view or a focus bar picks from these.
     public var primaryWindows: [WidgetWindowItem] {
+        if usesExplicitQuotaSelection { return windows }
         // A dollar balance is not a percentage of anything, so it never takes
         // a slot beside a real quota meter (owner 2026-11-09).  But a plan
         // whose only reading is a dollar balance still shows it, so the
         // widget never renders an empty row where the Mac draws a meter
         // (Sentry review, PR #439).
-        QuotaCapRule.meterWindows(
+        return QuotaCapRule.meterWindows(
             windows.filter { !$0.isModelDetail && !$0.isSupplementaryVideoQuota }
         ) {
             QuotaCapRule.isMoneyMeter(cadenceToken: $0.rawWindowToken,
@@ -259,7 +284,7 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
 
     /// The per-model detail windows beside the plan, in payload order.
     public var detailWindows: [WidgetWindowItem] {
-        windows.filter { $0.isModelDetail }
+        usesExplicitQuotaSelection ? [] : windows.filter { $0.isModelDetail }
     }
 
     /// Whether a detail scope exists for this platform at all:  a plan with
@@ -271,7 +296,7 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
     /// (owner 2026-11-09).  Sub-model breakdowns stay on the bigger widgets,
     /// which have the room.
     public var planDetailWindows: [WidgetWindowItem] {
-        windows.filter { !$0.isSupplementaryVideoQuota && !$0.isModelDetail }
+        usesExplicitQuotaSelection ? windows : windows.filter { !$0.isSupplementaryVideoQuota && !$0.isModelDetail }
     }
 
     public init(
@@ -286,7 +311,8 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
         windows: [WidgetWindowItem] = [],
         iconHint: String? = nil,
         defaultWindowLabel: String? = nil,
-        planMetadata: PlanMetadata? = nil
+        planMetadata: PlanMetadata? = nil,
+        usesExplicitQuotaSelection: Bool = false
     ) {
         self.id = id
         self.providerKey = providerKey
@@ -300,6 +326,7 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
         self.iconHint = iconHint
         self.defaultWindowLabel = defaultWindowLabel
         self.planMetadata = planMetadata
+        self.usesExplicitQuotaSelection = usesExplicitQuotaSelection
     }
 
     /// Resolve every window's caption qualifier against its siblings.
@@ -310,7 +337,9 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
     /// twice.  The resolution lives here, where the sibling windows are
     /// known, and not on the single window (owner 2026-10-21).
     private static func windowsResolvingBarQualifiers(_ windows: [WidgetWindowItem]) -> [WidgetWindowItem] {
-        guard windows.count > 1 else { return windows }
+        guard windows.count > 1 else {
+            return windows.map { $0.resolvingBarQualifier("") }
+        }
         let qualifiers = QuotaWindowVocabulary.barQualifiers(
             forBars: windows.map {
                 QuotaWindowVocabulary.BarCaption(
@@ -320,14 +349,7 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
                 )
             }
         )
-        return windows.indices.map { index in
-            // A caller that named the qualifier keeps it.  The sibling
-            // resolution only fills in a qualifier the caller left blank, so
-            // the public `barQualifier:` parameter does not silently vanish on
-            // a platform with two or more windows (Kody review 2026-10-21).
-            let qualifier = qualifiers[index].isEmpty ? windows[index].barQualifier : qualifiers[index]
-            return windows[index].withBarQualifier(qualifier)
-        }
+        return windows.indices.map { windows[$0].resolvingBarQualifier(qualifiers[$0]) }
     }
 
     public var displayPercent: String {
@@ -379,6 +401,9 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
         // A per-model detail (Argon, Fable) is beside the plan for the same
         // reason:  its own spent limit does not cap the subscription.
         let planWindows = windows.filter { !$0.isSupplementaryVideoQuota && !$0.isModelDetail }
+        // A single selected model or video allowance can report its own cap;
+        // one exhausted selection cannot hide the other deliberately chosen meters.
+        if usesExplicitQuotaSelection && windows.count > 1 { return nil }
         let capPool = planWindows.isEmpty ? windows : planWindows
         return capPool
             .filter { $0.isFresh(now: now) || (WidgetPresentation.isAtCap(percent: $0.remainingPercent, isExhausted: $0.isExhausted) && $0.resetAt != nil && $0.resetAt! > now) }
@@ -428,7 +453,7 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
         // they sit beside the pool as detail rows, so they can no more stand
         // in for it here than in the headline or the meter pair (line 338).
         let planPool = pool.filter { !$0.isSupplementaryVideoQuota && !$0.isModelDetail }
-        let pickPool = planPool.isEmpty ? pool : planPool
+        let pickPool = usesExplicitQuotaSelection || planPool.isEmpty ? pool : planPool
         switch pick {
         case .mostHeadroom:
             // Counts have no denominator and cannot be ranked as 100% headroom.
@@ -468,6 +493,7 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
             !$0.isMasked && ($0.remainingPercent != nil || $0.absoluteRemaining != nil || $0.resetAt != nil)
         }
         guard visible.count >= 2 else { return nil }
+        if usesExplicitQuotaSelection { return (visible[0], visible[1]) }
         let excludedIds = Set(visible.filter { window in
             (window.isExtraAllowance && window.remainingPercent == nil)
                 || window.isSupplementaryVideoQuota
@@ -554,6 +580,13 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
 
 /// Pure presentation logic and parser for WidgetKit widgets.
 public enum WidgetPresentation {
+    /// An empty selection preserves the current automatic widget. Missing
+    /// selected readings never fall back to an unrelated provider or window.
+    public static func filterSelectedQuotas(_ platforms: [WidgetPlatformItem], ids: Set<String>) -> [WidgetPlatformItem] {
+        guard !ids.isEmpty else { return platforms }
+        return platforms.compactMap { $0.selectingQuotas(ids) }
+    }
+
 
     /// Whether a window's allowance is spent.
     ///

@@ -30,7 +30,7 @@ struct CodeCapsOverviewWidget: Widget {
                 }
         }
         .configurationDisplayName("AI Subscription Overview")
-        .description("Monitor quotas, remaining percentages, and reset countdowns across your AI subscription plans.  Edit to pick a plan, choose one or two plans per row, toggle two quotas per provider, and pick which window stands in.")
+        .description("Monitor quotas, remaining percentages, and reset countdowns across your AI subscription plans.  Edit to pick specific quotas or a plan, choose one or two plans per row, toggle two quotas per provider, and pick which window stands in.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -85,7 +85,7 @@ struct CodeCapsProviderWidget: Widget {
                 }
         }
         .configurationDisplayName("AI Plan Focus")
-        .description("Track one AI subscription plan with a circular gauge. Edit to choose the plan and which of its windows the gauge shows.")
+        .description("Track one AI subscription plan with a circular gauge. Edit to choose a specific quota or the plan the gauge shows.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -108,7 +108,7 @@ struct CodeCapsAccessoryWidget: Widget {
                 }
         }
         .configurationDisplayName("Lock Screen Quota")
-        .description("Glance at active AI subscription quotas directly from your Lock Screen or StandBy. Edit to choose the plan.")
+        .description("Glance at active AI subscription quotas directly from your Lock Screen or StandBy. Edit to choose a quota or plan.")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
