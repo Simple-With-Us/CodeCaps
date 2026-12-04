@@ -48,6 +48,48 @@ final class BurnRateMonitorTests: XCTestCase {
     /// A fresh install cannot alert: the baseline is a comparison against the
     /// owner's own past, and there is none.  The UI depends on this being
     /// reported honestly rather than as a silently dead switch.
+    func testFleetChartKeepsMuseWindowsAndSourcesSeparate() {
+        let url = URL(fileURLWithPath: home + "/fleet-chart.jsonl")
+        let now = Date()
+        let formatter = ISO8601DateFormatter()
+        func window(_ id: String, _ source: String, _ account: String, _ ago: Double, _ remaining: Double?) -> QuotaWindow {
+            var quota = QuotaWindow(id: id, provider: "Muse Code", providerKey: "muse-code",
+                                    label: id, remainingPercent: remaining,
+                                    occurredAt: formatter.string(from: now.addingTimeInterval(-ago)),
+                                    producerInstanceId: source)
+            quota.accountKey = account
+            return quota
+        }
+        let first = window("muse-code:weekly", "Mac-A.local", "A", 600, 73)
+        let second = window("muse-code:weekly", "Mac-A.local", "A", 300, 65)
+        let otherProducer = window("muse-code:weekly", "Mac-B.local", "A", 300, 90)
+        let otherAccount = window("muse-code:weekly", "Mac-A.local", "B", 300, 95)
+        let short = window("muse-code:5h", "Mac-A.local", "A", 300, 35)
+        let invalid = window("muse-code:weekly", "Mac-A.local", "A", 100, nil)
+        BurnRateMonitor.recordFleetChart([first, second, otherProducer, otherAccount, short, invalid, second],
+                                        now: now, historyURL: url)
+        let stored = BurnRateMonitor.loadSamples(historyURL: url)
+        XCTAssertEqual(stored.count, 5)
+        XCTAssertEqual(BurnRateMonitor.fleetChartSamples(for: second, in: stored).compactMap(\.remainingPercent),
+                       [73, 65])
+        XCTAssertEqual(BurnRateMonitor.fleetChartSamples(for: otherProducer, in: stored).first?.remainingPercent, 90)
+        XCTAssertEqual(BurnRateMonitor.fleetChartSamples(for: otherAccount, in: stored).first?.remainingPercent, 95)
+        XCTAssertEqual(BurnRateMonitor.fleetChartSamples(for: short, in: stored).first?.remainingPercent, 35)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/local.jsonl"))
+    }
+
+    func testCurrentChartPointNeedsActualTimestampAndRemainingValue() {
+        let now = Date()
+        var window = QuotaWindow(id: "remote", provider: "Example", label: "7d", remainingPercent: 30,
+                                 occurredAt: "")
+        XCTAssertNil(BurnRateMonitor.chartSample(window, now: now))
+        window.occurredAt = ISO8601DateFormatter().string(from: now.addingTimeInterval(-60))
+        XCTAssertEqual(BurnRateMonitor.chartSample(window, now: now)?.remainingPercent, 30)
+        XCTAssertNil(BurnRateMonitor.fleetChartKey(window), "Unknown-source points must not form a linked series")
+        window.occurredAt = ISO8601DateFormatter().string(from: now.addingTimeInterval(600))
+        XCTAssertNil(BurnRateMonitor.chartSample(window, now: now))
+    }
+
     func testHistorySummaryIsHonestAboutAFreshInstall() {
         let url = URL(fileURLWithPath: home + "/empty.jsonl")
         let history = AnomalyDetector.SampleHistory(url: url)
