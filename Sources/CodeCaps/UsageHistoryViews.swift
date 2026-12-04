@@ -23,8 +23,8 @@ private struct HistoryPoint: Identifiable {
     let isPlanChange: Bool
 }
 
-/// Only persisted local samples are plotted.  Every quota window is a separate
-/// series; a reset, account switch, or observation gap starts a new line.
+/// Chart actual observations from the selected quota source. A reset,
+/// account switch, or observation gap starts a new line.
 struct UsageHistoryView: View {
     @ObservedObject var model: MonitorModel
     @ObservedObject var state: ConsoleState
@@ -367,7 +367,12 @@ struct UsageHistoryView: View {
                 .frame(height: 210)
                 .accessibilityLabel("\(row.title) quota remaining over \(span.rawValue)")
                 if points.count == 1 {
-                    Text("One reading so far.  The trend will appear after another reading.")
+                    Text("Only one recorded reading in this range.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                if let first = relevantSamples.map(\.observedAt).min(),
+                   let last = relevantSamples.map(\.observedAt).max() {
+                    Text("Recorded readings: \(first.formatted(date: .abbreviated, time: .shortened)) to \(last.formatted(date: .abbreviated, time: .shortened)).")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Text("Each line is one quota window." + sentenceGap

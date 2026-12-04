@@ -79,6 +79,52 @@ enum BurnRateMonitor {
         return parts.map { "\($0.utf8.count):\($0)" }.joined()
     }
 
+    /// Ephemeral chart attribution from the exact pool operation. Never infer
+    /// the donor from a display row's collector or carry one across refreshes.
+    struct SharedChartDonors {
+        private struct Reading: Hashable {
+            let id: String
+            let provider: String
+            let origin: String?
+            let date: Date?
+            let percent: Double?
+
+            init(_ window: QuotaWindow) {
+                id = window.id
+                provider = window.canonicalProviderKey
+                origin = window.sharedPoolOrigin
+                date = window.occurredDate
+                percent = window.boundedRemainingPercent
+            }
+        }
+
+        private let eligibleKeys: Set<String>
+        private var donors: [Reading: QuotaWindow] = [:]
+        private var ambiguous: Set<Reading> = []
+
+        init(eligibleKeys: Set<String> = []) { self.eligibleKeys = eligibleKeys }
+
+        mutating func record(display: QuotaWindow, donor: QuotaWindow) {
+            let reading = Reading(display)
+            guard !ambiguous.contains(reading) else { return }
+            guard let key = BurnRateMonitor.fleetChartKey(donor),
+                  eligibleKeys.contains(key) else {
+                ambiguous.insert(reading)
+                donors.removeValue(forKey: reading)
+                return
+            }
+            if let existing = donors[reading],
+               BurnRateMonitor.fleetChartKey(existing) != BurnRateMonitor.fleetChartKey(donor) {
+                ambiguous.insert(reading)
+                donors.removeValue(forKey: reading)
+            } else {
+                donors[reading] = donor
+            }
+        }
+
+        func donor(for display: QuotaWindow) -> QuotaWindow? { donors[Reading(display)] }
+    }
+
     static func chartSample(_ window: QuotaWindow, now: Date,
                             windowId: String? = nil) -> AnomalyDetector.Sample? {
         guard !window.isSupplementaryVideoQuota,
@@ -101,12 +147,13 @@ enum BurnRateMonitor {
         try? history(at: historyURL).append(samples)
     }
 
-    static func fleetChartSamples(for window: QuotaWindow, in samples: [AnomalyDetector.Sample])
-        -> [AnomalyDetector.Sample] {
+    static func fleetChartSamples(for window: QuotaWindow, displayedAs display: QuotaWindow? = nil,
+                                  in samples: [AnomalyDetector.Sample]) -> [AnomalyDetector.Sample] {
         guard let key = fleetChartKey(window) else { return [] }
+        let target = display ?? window
         return samples.compactMap { sample in
             guard sample.providerKey == window.canonicalProviderKey, sample.windowId == key else { return nil }
-            return AnomalyDetector.Sample(providerKey: sample.providerKey, windowId: window.id,
+            return AnomalyDetector.Sample(providerKey: target.canonicalProviderKey, windowId: target.id,
                                           observedAt: sample.observedAt, remainingPercent: sample.remainingPercent,
                                           absoluteRemaining: sample.absoluteRemaining, accountKey: sample.accountKey,
                                           resetAt: sample.resetAt, periodStart: sample.periodStart)
