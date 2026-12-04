@@ -68,6 +68,51 @@ enum BurnRateMonitor {
         try? history(at: historyURL).append(samples)
     }
 
+    // Display-only history: fleet samples must never feed this Mac's alarms.
+    static func fleetChartKey(_ window: QuotaWindow) -> String? {
+        guard window.sharedPoolOrigin == nil, !window.isSupplementaryVideoQuota else { return nil }
+        let identities = [window.producerInstanceId, window.machine]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let producer = identities.first(where: { !$0.isEmpty }) else { return nil }
+        let parts = [producer.lowercased(), window.via ?? "", window.source ?? "",
+                     window.accountKey ?? "", window.id]
+        return parts.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    static func chartSample(_ window: QuotaWindow, now: Date,
+                            windowId: String? = nil) -> AnomalyDetector.Sample? {
+        guard !window.isSupplementaryVideoQuota,
+              let observed = window.occurredDate, observed <= now,
+              let remaining = window.remainingPercent,
+              remaining.isFinite, (0...100).contains(remaining) else { return nil }
+        return AnomalyDetector.Sample(providerKey: window.canonicalProviderKey,
+                                      windowId: windowId ?? window.id,
+                                      observedAt: observed, remainingPercent: remaining,
+                                      absoluteRemaining: window.absoluteRemaining,
+                                      accountKey: window.accountKey, resetAt: window.resetDate,
+                                      periodStart: window.periodStartDate)
+    }
+
+    static func recordFleetChart(_ windows: [QuotaWindow], now: Date, historyURL: URL) {
+        let samples = windows.compactMap { window -> AnomalyDetector.Sample? in
+            guard let key = fleetChartKey(window) else { return nil }
+            return chartSample(window, now: now, windowId: key)
+        }
+        try? history(at: historyURL).append(samples)
+    }
+
+    static func fleetChartSamples(for window: QuotaWindow, in samples: [AnomalyDetector.Sample])
+        -> [AnomalyDetector.Sample] {
+        guard let key = fleetChartKey(window) else { return [] }
+        return samples.compactMap { sample in
+            guard sample.providerKey == window.canonicalProviderKey, sample.windowId == key else { return nil }
+            return AnomalyDetector.Sample(providerKey: sample.providerKey, windowId: window.id,
+                                          observedAt: sample.observedAt, remainingPercent: sample.remainingPercent,
+                                          absoluteRemaining: sample.absoluteRemaining, accountKey: sample.accountKey,
+                                          resetAt: sample.resetAt, periodStart: sample.periodStart)
+        }
+    }
+
     static func loadSamples(historyURL: URL? = nil) -> [AnomalyDetector.Sample] {
         (try? history(at: historyURL).load()) ?? []
     }

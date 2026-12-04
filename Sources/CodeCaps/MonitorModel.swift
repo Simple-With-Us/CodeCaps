@@ -712,6 +712,9 @@ final class MonitorModel: ObservableObject {
     private let presentsPipWindows: Bool
     private let defaults: UserDefaults
     private let burnRateHistoryURL: URL
+    private var fleetChartHistoryURL: URL {
+        burnRateHistoryURL.deletingLastPathComponent().appendingPathComponent("fleet-quota-chart-samples.jsonl")
+    }
     /// Memoized historySamples(): the burn-rate file is parsed once per
     /// on-disk change instead of once per view construction (UsageHistoryView
     /// init runs on every SwiftUI body evaluation).  Keyed on the file's
@@ -1038,7 +1041,8 @@ final class MonitorModel: ObservableObject {
         return samples
     }
 
-    func hasLocalHistorySource(for row: DisplaySection) -> Bool {
+    /// Keep local history/alert attribution strict, but decide per quota window.
+    func localHistoryWindowIDs(for row: DisplaySection) -> Set<String> {
         // Display sections canonicalize labels and percentages.  Compare both
         // sides in that same form while retaining account and machine provenance.
         let local = QuotaResponse(generatedAt: "", windows: localWindows).platformSections(now: now)
@@ -1055,7 +1059,34 @@ final class MonitorModel: ObservableObject {
                 copy.sharedPoolOrigin = nil
                 return copy
             }
-        return !selected.isEmpty && selected.allSatisfy { local.contains($0) }
+        return Set(selected.filter { local.contains($0) }.map(\.id))
+    }
+
+    func hasLocalHistorySource(for row: DisplaySection) -> Bool {
+        let ids = Set(row.section.windows.map { $0.window.id })
+        return !ids.isEmpty && ids.isSubset(of: localHistoryWindowIDs(for: row))
+    }
+
+    func chartHistorySamples(for row: DisplaySection) -> [AnomalyDetector.Sample] {
+        let localIDs = localHistoryWindowIDs(for: row)
+        let selected = row.section.windows.map(\.window)
+        let local = localIDs.isEmpty ? [] : historySamples()
+        let fleet = selected.contains { !localIDs.contains($0.id) && BurnRateMonitor.fleetChartKey($0) != nil }
+            ? BurnRateMonitor.loadSamples(historyURL: fleetChartHistoryURL) : []
+        var seen = Set<String>()
+        return selected.compactMap { window -> [AnomalyDetector.Sample]? in
+            guard seen.insert(window.id).inserted else { return nil }
+            var samples = localIDs.contains(window.id)
+                ? local.filter { $0.providerKey == window.canonicalProviderKey && $0.windowId == window.id }
+                : BurnRateMonitor.fleetChartSamples(for: window, in: fleet)
+            // Real current readings can seed a graph immediately, including a
+            // source with no stable identity yet. Never give one a fake time.
+            if let current = BurnRateMonitor.chartSample(window, now: now),
+               !samples.contains(where: { $0.observedAt == current.observedAt }) {
+                samples.append(current)
+            }
+            return samples
+        }.flatMap { $0 }
     }
 
     /// Windows whose percentage is real but meaningless: a five-hour Antigravity
@@ -2924,6 +2955,10 @@ final class MonitorModel: ObservableObject {
                     : newServer.windows
             }
             if !useServer { self.serverWindows = [] }
+            if newServer != nil, useServer, !self.skipsSnapshotIOForTesting {
+                // Use raw observations, not pooled or relabeled display rows.
+                BurnRateMonitor.recordFleetChart(self.serverWindows, now: self.now, historyURL: self.fleetChartHistoryURL)
+            }
             // A local window that carries no reading (a plan-details window,
             // or any window whose percentage is unknown) does not mean this Mac
             // reads that provider, and it must not hold the fleet's live

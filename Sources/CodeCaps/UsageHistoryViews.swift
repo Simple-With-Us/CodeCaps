@@ -55,7 +55,6 @@ struct UsageHistoryView: View {
         return row.driving
     }
     private var relevantSamples: [AnomalyDetector.Sample] {
-        guard model.hasLocalHistorySource(for: row) else { return [] }
         return samples.filter { $0.providerKey == row.providerKey && windowIds.contains($0.windowId)
             && $0.observedAt >= start && $0.observedAt <= now
             && (focusedWindowId == nil || $0.windowId == focusedWindowId) }
@@ -120,7 +119,9 @@ struct UsageHistoryView: View {
     }
     private var alerts: [RunawayAlertRecord] {
         let rowCanonical = quotaProviderKey(row.providerKey, providerKey: row.providerKey)
+        let localIDs = model.localHistoryWindowIDs(for: row)
         return model.runawayAlertHistory.filter { alert in
+            guard localIDs.contains(alert.windowId) else { return false }
             let alertCanonical = quotaProviderKey(alert.providerKey, providerKey: alert.providerKey)
             let matchesProvider = alert.providerKey == row.providerKey || alertCanonical == rowCanonical
             return matchesProvider
@@ -131,7 +132,9 @@ struct UsageHistoryView: View {
     }
     private var resetAlerts: [ResetAlertRecord] {
         let rowCanonical = quotaProviderKey(row.providerKey, providerKey: row.providerKey)
+        let localIDs = model.localHistoryWindowIDs(for: row)
         return model.resetAlertHistory.filter { alert in
+            guard alert.windowId.map({ localIDs.contains($0) }) ?? !localIDs.isEmpty else { return false }
             let alertCanonical = quotaProviderKey(alert.providerKey, providerKey: alert.providerKey)
             let matchesProvider = alert.providerKey == row.providerKey || alertCanonical == rowCanonical
             let matchesWindow = alert.windowId.map { windowIds.contains($0) } ?? true
@@ -212,7 +215,9 @@ struct UsageHistoryView: View {
     private var selectedAlert: RunawayAlertRecord? {
         guard let selected = state.selectedTimestamp else { return nil }
         let rowCanonical = quotaProviderKey(row.providerKey, providerKey: row.providerKey)
+        let localIDs = model.localHistoryWindowIDs(for: row)
         return model.runawayAlertHistory.first { alert in
+            guard localIDs.contains(alert.windowId) else { return false }
             let alertCanonical = quotaProviderKey(alert.providerKey, providerKey: alert.providerKey)
             let matchesProvider = alert.providerKey == row.providerKey || alertCanonical == rowCanonical
             return matchesProvider
@@ -223,7 +228,9 @@ struct UsageHistoryView: View {
     private var selectedResetAlert: ResetAlertRecord? {
         guard let selected = state.selectedTimestamp else { return nil }
         let rowCanonical = quotaProviderKey(row.providerKey, providerKey: row.providerKey)
+        let localIDs = model.localHistoryWindowIDs(for: row)
         return model.resetAlertHistory.first { alert in
+            guard alert.windowId.map({ localIDs.contains($0) }) ?? !localIDs.isEmpty else { return false }
             let alertCanonical = quotaProviderKey(alert.providerKey, providerKey: alert.providerKey)
             let matchesProvider = alert.providerKey == row.providerKey || alertCanonical == rowCanonical
             return matchesProvider
@@ -301,20 +308,11 @@ struct UsageHistoryView: View {
                         .font(.system(size: 11))
                 }
             }
-            if !model.hasLocalHistorySource(for: row) {
+            if points.isEmpty {
                 ContentUnavailableView {
-                    Label("Local History Unavailable", systemImage: "chart.xyaxis.line")
+                    Label("No Usage History Yet", systemImage: "chart.xyaxis.line")
                 } description: {
-                    Text("The selected source has no matching local history." + sentenceGap
-                         + "CodeCaps records usage history only for readings made on this Mac.")
-                }
-                .frame(minHeight: 190)
-            } else if points.isEmpty {
-                ContentUnavailableView {
-                    Label("Collecting Usage History", systemImage: "chart.xyaxis.line")
-                } description: {
-                    Text("A line appears after CodeCaps records quota readings for this platform." + sentenceGap
-                         + "Keep the app running to collect more readings.")
+                    Text("CodeCaps hasn’t recorded a quota reading for this source in the selected range.")
                 }
                 .frame(minHeight: 190)
             } else {
@@ -519,13 +517,14 @@ struct UsageHistoryView: View {
         .onAppear(perform: reload)
         .onChange(of: model.lastChecked) { _, _ in reload() }
         .onChange(of: row.id) { _, _ in reload() }
+        .onChange(of: row.section.windows) { _, _ in reload() }
         .onChange(of: state.selectedTimestamp) { _, time in
             if let time, now.timeIntervalSince(time) > 86_400 { span = .week }
         }
     }
 
     private func reload() {
-        samples = model.historySamples()
+        samples = model.chartHistorySamples(for: row)
         if let time = state.selectedTimestamp, now.timeIntervalSince(time) > 86_400 { span = .week }
     }
 }
