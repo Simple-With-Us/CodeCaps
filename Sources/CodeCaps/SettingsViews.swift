@@ -1862,6 +1862,19 @@ struct SettingsNotificationsPage: View {
                 Toggle("Reset Alarms For All Providers", isOn: $model.alarmsAll)
                     .help("The same switch as the All bell at the top of the Docked Bar.")
                     .accessibilityLabel("Reset Alarms For All Providers")
+                if !model.alarmsAll {
+                    if model.unfilteredDisplaySections.isEmpty {
+                        Text("Platforms appear here after the first quota reading.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.unfilteredDisplaySections) { row in
+                            Toggle(row.title, isOn: Binding(
+                                get: { model.isProviderAlarmSelected(row.id) },
+                                set: { model.setProviderAlarm($0, for: row.id) }))
+                        }
+                    }
+                }
                 Picker("Alert Sound", selection: $model.alarmSound) {
                     ForEach(ResetAlarmSound.defaultPickerOrder, id: \.self) { sound in
                         Text(sound.displayName).tag(sound)

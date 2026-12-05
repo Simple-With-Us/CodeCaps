@@ -1036,9 +1036,9 @@ extension ResetAlarmTrackerTests {
             now: later)
 
         XCTAssertEqual(events.count, 1,
-                       "a vendor restore after the published end produced no alert at all")
-        XCTAssertTrue(events.first?.isVendorReset ?? false,
-                      "it should be reported as a vendor reset, not an ordinary period end")
+                       "a restore after the published end still alerts")
+        XCTAssertFalse(events.first?.isVendorReset ?? true,
+                       "once the scheduled reset time has passed, it is a scheduled/near-cap reset, not a mid-cycle vendor reset")
     }
 
     /// The same shape on a partial restore, which is what "reset usage caps"
@@ -1058,8 +1058,8 @@ extension ResetAlarmTrackerTests {
             now: later)
 
         XCTAssertEqual(events.count, 1,
-                       "a partial restore after the published end produced no alert")
-        XCTAssertTrue(events.first?.isVendorReset ?? false)
+                       "a partial restore after the published end still alerts")
+        XCTAssertFalse(events.first?.isVendorReset ?? true)
     }
 
     /// The rule must not become a false-positive machine: a window that merely
@@ -1437,5 +1437,99 @@ extension ResetAlarmTrackerTests {
             now: now)
         XCTAssertTrue(events.contains { $0.isVendorReset },
                       "the held-end courtesy restore is what the alert is for")
+    }
+
+    func testNearBoundaryClockRolloverWithFullCadenceIsNotAVendorReset() {
+        var tracker = ResetAlarmTracker()
+        let weekEnd = t0 + 7 * day
+        _ = tracker.process(
+            [reading("7d", period: 7 * day, resetAt: weekEnd, remaining: 25, observedAt: t0)],
+            now: t0)
+        let slightlyEarly = weekEnd.addingTimeInterval(-120)
+        let events = tracker.process(
+            [reading("7d", period: 7 * day, resetAt: weekEnd.addingTimeInterval(7 * day),
+                     remaining: 100, observedAt: slightlyEarly)],
+            now: slightlyEarly)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.reason, .newPeriod)
+        XCTAssertFalse(events.first?.isVendorReset ?? true)
+    }
+
+    func testWindowWithoutInitialResetAtJumpingToFullIsNotAVendorReset() {
+        var tracker = ResetAlarmTracker()
+        _ = tracker.process(
+            [reading("primary", period: 7 * day, resetAt: nil, remaining: 20, observedAt: t0, provider: "openai")],
+            now: t0)
+        let later = t0 + 2 * hour
+        let events = tracker.process(
+            [reading("primary", period: 7 * day, resetAt: nil, remaining: 100, observedAt: later, provider: "openai")],
+            now: later)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertFalse(events.first?.isVendorReset ?? true)
+    }
+
+    func testHistoryResetClassifierSeparatesClockRolloverFromEarlyVendorReset() {
+        let oldReset = t0 + 5 * hour
+        let nextReset = oldReset + 5 * hour
+
+        let scheduled = HistoryResetClassifier.classify(
+            observedAt: oldReset.addingTimeInterval(60),
+            remainingPercent: 100,
+            resetAt: nextReset,
+            periodStart: nil,
+            previousObservedAt: oldReset.addingTimeInterval(-120),
+            previousRemainingPercent: 15,
+            previousResetAt: oldReset,
+            previousPeriodStart: nil
+        )
+        XCTAssertEqual(scheduled, .init(isScheduledReset: true, isVendorReset: false, isPlanChange: false))
+
+        let skewedScheduled = HistoryResetClassifier.classify(
+            observedAt: oldReset.addingTimeInterval(-120),
+            remainingPercent: 100,
+            resetAt: nextReset,
+            periodStart: nil,
+            previousObservedAt: oldReset.addingTimeInterval(-420),
+            previousRemainingPercent: 15,
+            previousResetAt: oldReset,
+            previousPeriodStart: nil
+        )
+        XCTAssertEqual(skewedScheduled, .init(isScheduledReset: true, isVendorReset: false, isPlanChange: false))
+
+        let rolling = HistoryResetClassifier.classify(
+            observedAt: t0 + hour,
+            remainingPercent: 96,
+            resetAt: oldReset + hour,
+            periodStart: nil,
+            previousObservedAt: t0,
+            previousRemainingPercent: 30,
+            previousResetAt: oldReset,
+            previousPeriodStart: nil
+        )
+        XCTAssertEqual(rolling, .init(isScheduledReset: false, isVendorReset: false, isPlanChange: false))
+
+        let vendor = HistoryResetClassifier.classify(
+            observedAt: t0 + hour,
+            remainingPercent: 100,
+            resetAt: oldReset,
+            periodStart: nil,
+            previousObservedAt: t0,
+            previousRemainingPercent: 10,
+            previousResetAt: oldReset,
+            previousPeriodStart: nil
+        )
+        XCTAssertEqual(vendor, .init(isScheduledReset: false, isVendorReset: true, isPlanChange: false))
+
+        let planChange = HistoryResetClassifier.classify(
+            observedAt: t0 + hour,
+            remainingPercent: 75,
+            resetAt: oldReset,
+            periodStart: nil,
+            previousObservedAt: t0,
+            previousRemainingPercent: 10,
+            previousResetAt: oldReset,
+            previousPeriodStart: nil
+        )
+        XCTAssertEqual(planChange, .init(isScheduledReset: false, isVendorReset: false, isPlanChange: true))
     }
 }

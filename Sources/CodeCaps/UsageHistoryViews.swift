@@ -78,41 +78,24 @@ struct UsageHistoryView: View {
                 return sorted.enumerated().compactMap { index, sample -> HistoryPoint? in
                     guard let percent = sample.remainingPercent else { return nil }
                     let prevSample = index > 0 ? sorted[index - 1] : earlier
-                    let reset = index == 0 && (earlier.map { previous in
-                        (previous.resetAt.map { $0 > previous.observedAt && $0 <= sample.observedAt } ?? false)
-                            || (previous.periodStart != nil && sample.periodStart != nil && previous.periodStart != sample.periodStart)
-                    } ?? false)
-                    let lastPercent = prevSample?.remainingPercent ?? 100.0
-                    let midWindow = sample.resetAt.map { sample.observedAt < $0.addingTimeInterval(-60) } ?? true
-                    let jumpedToFull = percent >= 99.5 && lastPercent < 98.0
-                    let surgedMidWindow = lastPercent < 80.0 && percent >= 95.0
-                    let quotaHandedBack = percent >= lastPercent + 30.0
-                    let resetDateJumpedEarly = prevSample?.resetAt.map { oldReset in
-                        sample.resetAt.map { newReset in
-                            newReset > oldReset && sample.observedAt < oldReset.addingTimeInterval(-60)
-                        } ?? false
-                    } ?? false
-                    let quotaIncreased = percent >= lastPercent + 5.0
-                    let roseMidWindow = midWindow && (percent >= lastPercent + 15.0 || jumpedToFull || surgedMidWindow || quotaHandedBack)
-                    let rose = (midWindow && (jumpedToFull || surgedMidWindow || quotaHandedBack))
-                        || (resetDateJumpedEarly && quotaIncreased)
-                        || roseMidWindow
-                    // The same rule the alarm uses, so the chart and the
-                    // notification never disagree: a mid-cycle rise is a vendor
-                    // reset only when the quota actually came back to near
-                    // full.  Owner ruling 2026-10-20.  Below that floor the
-                    // likelier reason is that the plan changed, and the point
-                    // is marked as that rather than as a reset.
-                    let isVendorReset = rose && percent >= ResetAlarmPolicy.vendorRestoreLevel
-                    let isPlanChange = rose && percent < ResetAlarmPolicy.vendorRestoreLevel
+                    let classification = HistoryResetClassifier.classify(
+                        observedAt: sample.observedAt,
+                        remainingPercent: percent,
+                        resetAt: sample.resetAt,
+                        periodStart: sample.periodStart,
+                        previousObservedAt: prevSample?.observedAt,
+                        previousRemainingPercent: prevSample?.remainingPercent,
+                        previousResetAt: prevSample?.resetAt,
+                        previousPeriodStart: prevSample?.periodStart
+                    )
                     return HistoryPoint(id: "\(windowId):\(segmentIndex):\(index)",
                                         series: "\(windowId):\(segmentIndex)",
                                         windowLabel: labels[windowId] ?? "Quota window",
                                         observedAt: sample.observedAt,
                                         remainingPercent: percent,
-                                        reset: reset,
-                                        isVendorReset: isVendorReset,
-                                        isPlanChange: isPlanChange)
+                                        reset: classification.isScheduledReset,
+                                        isVendorReset: classification.isVendorReset,
+                                        isPlanChange: classification.isPlanChange)
                 }
             }
         }
@@ -415,7 +398,7 @@ struct UsageHistoryView: View {
                     // A plan change gets its own name and its own colour, so
                     // the owner can tell a refill from a change of plan at a
                     // glance.  Owner ruling 2026-10-20.
-                    let accent: Color = resetAlert.isPlanChange ? Theme.warning : Color.green
+                    let accent: Color = resetAlert.isPlanChange ? Theme.warning : (resetAlert.isVendorReset ? Color.green : Theme.accent)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(resetAlert.isPlanChange
