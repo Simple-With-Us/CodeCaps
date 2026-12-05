@@ -71,6 +71,10 @@ final class AutoStartWindowMonitorTests: XCTestCase {
             observedAt: later)
         let second = monitor.evaluate([slidingNext], now: later)
         XCTAssertEqual(second.map(\.reason), [.slidingUnusedResetAt])
+
+        // Re-evaluating the same observation without advancing timestamps preserves the candidate.
+        let repeated = monitor.evaluate([slidingNext], now: later)
+        XCTAssertEqual(repeated.map(\.reason), [.slidingUnusedResetAt])
     }
 
     func testActiveWindowWithUsageDoesNotTriggerWaitToStart() {

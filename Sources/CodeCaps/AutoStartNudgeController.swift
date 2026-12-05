@@ -102,10 +102,10 @@ final class AutoStartNudgeController: ObservableObject {
         guard let executable = resolveExecutable(names: command.executableNames, home: home) else {
             return .unavailable("CLI not installed")
         }
-        var env: [String: String] = [:]
+        let basePath = "\(home.path)/.local/bin:\(home.path)/.antigravity/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        var env: [String: String] = ["PATH": basePath]
         var cleanup: (() -> Void)?
         if command.usesBrowserGuard {
-            let basePath = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
             if let stub = try? stubbedNoBrowserPath(base: basePath) {
                 env = [
                     "PATH": stub.path,
@@ -134,8 +134,12 @@ final class AutoStartNudgeController: ObservableObject {
         do {
             try process.run()
         } catch {
+            try? out.fileHandleForWriting.close()
+            try? err.fileHandleForWriting.close()
             return .unavailable("Could not launch CLI")
         }
+        try? out.fileHandleForWriting.close()
+        try? err.fileHandleForWriting.close()
 
         let deadline = Date().addingTimeInterval(20)
         while process.isRunning && Date() < deadline {
@@ -145,8 +149,10 @@ final class AutoStartNudgeController: ObservableObject {
             process.terminate()
             return .timedOut
         }
-        let stdoutText = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderrText = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let stdoutData = out.fileHandleForReading.readDataToEndOfFile()
+        let stderrData = err.fileHandleForReading.readDataToEndOfFile()
+        let stdoutText = String(data: stdoutData, encoding: .utf8) ?? ""
+        let stderrText = String(data: stderrData, encoding: .utf8) ?? ""
         let combined = stdoutText + "\n" + stderrText
         if AutoStartPlatformCommand.mentionsSignIn(combined) {
             return .signInRequired

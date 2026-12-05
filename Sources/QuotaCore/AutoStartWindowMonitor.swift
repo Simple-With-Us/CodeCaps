@@ -144,6 +144,7 @@ public struct AutoStartWindowMonitor: Sendable {
     private struct Anchor: Equatable, Sendable {
         let resetAt: Date?
         let observedAt: Date
+        let wasSlidingUnused: Bool
     }
 
     private var anchors: [String: Anchor] = [:]
@@ -160,11 +161,12 @@ public struct AutoStartWindowMonitor: Sendable {
             let key = "\(observation.platformKey)|\(observation.windowId)"
             let stamp = observation.observedAt ?? now
             let previous = anchors[key]
-            anchors[key] = Anchor(resetAt: observation.resetAt, observedAt: stamp)
 
             guard let remaining = observation.remainingPercent, remaining >= 99.5 else {
+                anchors[key] = Anchor(resetAt: observation.resetAt, observedAt: stamp, wasSlidingUnused: false)
                 continue
             }
+            var isSliding = false
             if let resetAt = observation.resetAt {
                 if resetAt <= now {
                     candidates.append(AutoStartCandidate(
@@ -178,8 +180,9 @@ public struct AutoStartWindowMonitor: Sendable {
                     let elapsed = max(0, stamp.timeIntervalSince(previous.observedAt))
                     let moved = resetAt.timeIntervalSince(prevReset)
                     let sitsAtFullPeriod = abs(resetAt.timeIntervalSince(now) - observation.cadence.periodSeconds) <= Self.tolerance
-                    if elapsed > 0, moved > 0, sitsAtFullPeriod,
-                       abs(moved - elapsed) <= Self.tolerance {
+                    let unchangedSlide = elapsed == 0 && prevReset == resetAt && previous.wasSlidingUnused && sitsAtFullPeriod
+                    if unchangedSlide || (elapsed > 0 && moved > 0 && sitsAtFullPeriod && abs(moved - elapsed) <= Self.tolerance) {
+                        isSliding = true
                         candidates.append(AutoStartCandidate(
                             platformKey: observation.platformKey,
                             platformTitle: observation.platformTitle,
@@ -198,6 +201,7 @@ public struct AutoStartWindowMonitor: Sendable {
                     reason: .missingResetAt,
                     detectedAt: now))
             }
+            anchors[key] = Anchor(resetAt: observation.resetAt, observedAt: stamp, wasSlidingUnused: isSliding)
         }
         return candidates
     }
