@@ -698,6 +698,7 @@ final class MonitorModel: ObservableObject {
     @Published private(set) var optionalQuotaReaderPreferences: QuotaReaderPreferences
 
     public let alarmManager: ResetAlarmManager
+    let autoStartNudges: AutoStartNudgeController
     let smsAlerts: SMSAlertController
     let zAIQuotaSetup: ZAIQuotaSetupController
 
@@ -797,6 +798,7 @@ final class MonitorModel: ObservableObject {
     /// Re-publishes the alarm manager's changes, so a view that observes this
     /// model redraws when All or a provider's bell flips.
     private var alarmChanges: AnyCancellable?
+    private var autoStartChanges: AnyCancellable?
     private var smsChanges: AnyCancellable?
     private var zAIQuotaChanges: AnyCancellable?
     /// Re-checks the saved-token states when `TokenStore` gains a token nobody
@@ -935,6 +937,7 @@ final class MonitorModel: ObservableObject {
         }
 
         alarmManager = ResetAlarmManager(defaults: defaults)
+        autoStartNudges = AutoStartNudgeController(defaults: defaults)
         smsAlerts = SMSAlertController(defaults: defaults)
         zAIQuotaSetup = ZAIQuotaSetupController(defaults: defaults)
 
@@ -951,6 +954,9 @@ final class MonitorModel: ObservableObject {
             : PipLowQuota.defaultThreshold
         pacingColorHighlights = defaults.object(forKey: "pacingColorHighlights") as? Bool ?? true
         alarmChanges = alarmManager.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        autoStartChanges = autoStartNudges.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         smsChanges = smsAlerts.objectWillChange.sink { [weak self] _ in
@@ -1917,6 +1923,38 @@ final class MonitorModel: ObservableObject {
             observations += group.rows.flatMap { resetAlarmObservations(for: $0, scope: "fleet:\(group.id)") }
         }
         return observations
+    }
+
+    func autoStartObservationsForCurrentReadings() -> [AutoStartWindowObservation] {
+        guard localEnabled, hasCurrentLocalRead else { return [] }
+        return unfilteredDisplaySections.flatMap { row -> [AutoStartWindowObservation] in
+            guard originByProvider[row.providerKey] != .fleet,
+                  rowIssue(for: row.providerKey) == nil else { return [] }
+            return row.section.windows.compactMap { snapshot -> AutoStartWindowObservation? in
+                guard snapshot.isFresh,
+                      !snapshot.window.isSupplementaryVideoQuota,
+                      !row.isMasked(snapshot),
+                      !disabledSources.contains(snapshot.window.source ?? ""),
+                      let period = quotaWindowPeriodSeconds(snapshot) else { return nil }
+                let cadence: AutoStartCadence?
+                if abs(period - AutoStartCadence.fiveHour.periodSeconds) <= ResetAlarmPolicy.resetDriftTolerance {
+                    cadence = .fiveHour
+                } else if abs(period - AutoStartCadence.sevenDay.periodSeconds) <= ResetAlarmPolicy.resetDriftTolerance {
+                    cadence = .sevenDay
+                } else {
+                    cadence = nil
+                }
+                guard let cadence else { return nil }
+                return AutoStartWindowObservation(
+                    platformKey: row.id,
+                    platformTitle: row.title,
+                    windowId: snapshot.window.id,
+                    cadence: cadence,
+                    remainingPercent: snapshot.remainingPercent,
+                    resetAt: snapshot.resetAt,
+                    observedAt: snapshot.observedAt)
+            }
+        }
     }
 
     func start() {
@@ -3090,6 +3128,9 @@ final class MonitorModel: ObservableObject {
             self.refreshMuseCodePlugin()
             self.refreshExhaustionWarnings(windows: widgetCandidates, now: self.now)
             self.alarmManager.evaluate(observations: self.resetAlarmObservationsForCurrentReadings(), now: self.now)
+            if !self.skipsSnapshotIOForTesting {
+                self.autoStartNudges.evaluate(observations: self.autoStartObservationsForCurrentReadings(), now: self.now)
+            }
             self.evaluatePipLowQuota()
             // Publish after evaluating this reading so remote alerts include its new events.
             if useLocal && self.syncEnabled && !self.exportedWindows(self.localWindows).isEmpty {
@@ -3306,6 +3347,9 @@ final class MonitorModel: ObservableObject {
         refreshMuseCodePlugin()
         refreshExhaustionWarnings(windows: widgetCandidates, now: now)
         alarmManager.evaluate(observations: resetAlarmObservationsForCurrentReadings(), now: now)
+        if !skipsSnapshotIOForTesting {
+            autoStartNudges.evaluate(observations: autoStartObservationsForCurrentReadings(), now: now)
+        }
         evaluatePipLowQuota()
     }
 
