@@ -1895,6 +1895,40 @@ struct SettingsNotificationsPage: View {
             }
 
             Section {
+                ForEach(AutoStartPreferences.supportedPlatforms, id: \.key) { platform in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 12) {
+                            Text(platform.title)
+                                .font(.callout.weight(.medium))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Toggle("5h", isOn: Binding(
+                                get: { model.autoStartNudges.isEnabled(platformKey: platform.key, cadence: .fiveHour) },
+                                set: { model.autoStartNudges.setEnabled($0, platformKey: platform.key, cadence: .fiveHour) }))
+                            .toggleStyle(.checkbox)
+                            Toggle("7d", isOn: Binding(
+                                get: { model.autoStartNudges.isEnabled(platformKey: platform.key, cadence: .sevenDay) },
+                                set: { model.autoStartNudges.setEnabled($0, platformKey: platform.key, cadence: .sevenDay) }))
+                            .toggleStyle(.checkbox)
+                        }
+                        if let status = model.autoStartNudges.waitingStatus(for: platform.key) {
+                            Text(status)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+            } header: {
+                Eyebrow("AUTO-START RESET WINDOWS")
+            } footer: {
+                Text("Sends a tiny headless \"please reply with \\\"codecaps\\\" only\" prompt when a reset window is waiting for activity so its 5h or 7d timer starts sooner." + sentenceGap
+                     + "Uses existing local CLI sign-ins only and skips if sign-in is required.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Section {
                 Text("Usage Alert Thresholds")
                     .font(.headline)
 
