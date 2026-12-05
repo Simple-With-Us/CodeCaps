@@ -537,6 +537,7 @@ public struct ResetAlarmTracker: Sendable {
 
         if let previousReset = window.periodResetAt {
             let hasPassed = readAt >= previousReset.addingTimeInterval(-60)
+            let nearOrPastBoundary = readAt >= previousReset.addingTimeInterval(-ResetAlarmPolicy.resetDriftTolerance)
             if let reported = observation.resetAt {
                 let jump = reported.timeIntervalSince(previousReset)
                 // A deadline correction needs a substantial quota rise or an elapsed full cadence.
@@ -673,15 +674,16 @@ public struct ResetAlarmTracker: Sendable {
                     $0 > 0 && jump > 0 && abs(jump - $0) <= ResetAlarmPolicy.resetDriftTolerance
                 } ?? false
                 let forwardJump = (jump > required && climbed && (hasPassed || !slidWithTheClock))
-                    || (hasPassed && advancedFullCadence && explicitStartConfirmsPeriod)
+                    || (nearOrPastBoundary && advancedFullCadence && explicitStartConfirmsPeriod)
                     || (!hasPassed && !slidWithTheClock && freshPeriod && strongQuotaRestore)
                     || (!hasPassed && !slidWithTheClock && rolledRestore)
                 if forwardJump {
                     isReset = true
                     // When the window had *not* reached its own scheduled end,
                     // any reset is an early / mid-cycle vendor restore rather than
-                    // an ordinary rollover.  Normal time remaining had not passed.
-                    if !hasPassed {
+                    // an ordinary rollover unless it is a cadence rollover within
+                    // drift tolerance of the scheduled boundary.
+                    if !hasPassed && !(nearOrPastBoundary && advancedFullCadence && explicitStartConfirmsPeriod) {
                         isMidWindow = true
                     }
                     nextResetAt = reported
@@ -714,7 +716,9 @@ public struct ResetAlarmTracker: Sendable {
                let reportedEnd = observation.resetAt,
                reportedEnd <= previousReset + ResetAlarmPolicy.resetDriftTolerance {
                 isReset = true
-                isMidWindow = true
+                // The scheduled reset boundary already passed: treat an
+                // unchanged/stale reset timestamp as a clock/calendar reset
+                // rather than an out-of-the-ordinary mid-cycle vendor reset.
                 nextResetAt = observation.resetAt.flatMap { $0 > readAt ? $0 : nil } ?? window.periodResetAt
             }
             // The old period is over and the percentage went back up, even
@@ -858,7 +862,6 @@ public struct ResetAlarmTracker: Sendable {
                 let surgedMidWindow = last < 80.0 && reading >= 95.0
                 if jumpedToFull || surgedMidWindow {
                     isReset = true
-                    isMidWindow = true
                 }
             }
         }
@@ -992,5 +995,76 @@ public struct ResetAlarmTracker: Sendable {
             now.timeIntervalSince($0.value.lastSeenAt) <= ResetAlarmPolicy.retention
         }
         state.recentFires.removeAll { now.timeIntervalSince($0.firedAt) > ResetAlarmPolicy.retention }
+    }
+}
+
+/// Classifies consecutive usage-history samples into scheduled clock/calendar
+/// resets versus genuine mid-cycle vendor resets or likely plan changes.
+public enum HistoryResetClassifier {
+    public struct Classification: Equatable, Sendable {
+        public let isScheduledReset: Bool
+        public let isVendorReset: Bool
+        public let isPlanChange: Bool
+    }
+
+    public static func classify(
+        observedAt: Date,
+        remainingPercent: Double,
+        resetAt: Date?,
+        periodStart: Date?,
+        previousObservedAt: Date?,
+        previousRemainingPercent: Double?,
+        previousResetAt: Date?,
+        previousPeriodStart: Date?
+    ) -> Classification {
+        let scheduledByResetAt = previousResetAt.map { oldReset in
+            observedAt >= oldReset.addingTimeInterval(-ResetAlarmPolicy.resetDriftTolerance)
+                && (previousObservedAt.map { oldReset > $0 } ?? true)
+                && (
+                    observedAt >= oldReset.addingTimeInterval(-60)
+                    || resetAt.map { $0 > oldReset.addingTimeInterval(ResetAlarmPolicy.resetDriftTolerance) } ?? false
+                )
+        } ?? false
+        let scheduledByPeriodStart = previousPeriodStart != nil && periodStart != nil && previousPeriodStart != periodStart
+        let isScheduledReset = scheduledByResetAt || scheduledByPeriodStart
+        guard !isScheduledReset else {
+            return Classification(isScheduledReset: true, isVendorReset: false, isPlanChange: false)
+        }
+        guard let lastPercent = previousRemainingPercent, let oldReset = previousResetAt else {
+            return Classification(isScheduledReset: false, isVendorReset: false, isPlanChange: false)
+        }
+        guard observedAt < oldReset.addingTimeInterval(-ResetAlarmPolicy.resetDriftTolerance) else {
+            return Classification(isScheduledReset: false, isVendorReset: false, isPlanChange: false)
+        }
+        let slidWithTheClock: Bool = {
+            guard let newReset = resetAt, newReset > oldReset, let prevTime = previousObservedAt else {
+                return false
+            }
+            let gap = max(0, observedAt.timeIntervalSince(prevTime))
+            let moved = newReset.timeIntervalSince(oldReset)
+            return gap > 0 && abs(moved - gap) <= ResetAlarmPolicy.resetDriftTolerance
+        }()
+        guard !slidWithTheClock else {
+            return Classification(isScheduledReset: false, isVendorReset: false, isPlanChange: false)
+        }
+        let jumpedToFull = remainingPercent >= 99.5 && lastPercent < 98.0
+        let surgedMidWindow = lastPercent < 80.0 && remainingPercent >= 95.0
+        let quotaHandedBack = remainingPercent >= lastPercent + ResetAlarmPolicy.vendorRestoreRise
+        let resetDateJumpedEarly = resetAt.map { newReset in
+            newReset > oldReset.addingTimeInterval(ResetAlarmPolicy.resetDriftTolerance)
+        } ?? false
+        let quotaIncreased = remainingPercent >= lastPercent + 5.0
+        let endHeld = resetAt.map {
+            abs($0.timeIntervalSince(oldReset)) <= ResetAlarmPolicy.resetDriftTolerance
+        } ?? false
+        let roseMidWindow = endHeld && (
+            remainingPercent >= lastPercent + 15.0 || jumpedToFull || surgedMidWindow || quotaHandedBack
+        )
+        let rose = roseMidWindow || (resetDateJumpedEarly && quotaIncreased)
+        guard rose else {
+            return Classification(isScheduledReset: false, isVendorReset: false, isPlanChange: false)
+        }
+        let isVendorReset = remainingPercent >= ResetAlarmPolicy.vendorRestoreLevel
+        return Classification(isScheduledReset: false, isVendorReset: isVendorReset, isPlanChange: !isVendorReset)
     }
 }
