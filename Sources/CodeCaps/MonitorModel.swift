@@ -1071,7 +1071,8 @@ final class MonitorModel: ObservableObject {
 
     private func shareDashboardWindows(_ windows: [QuotaWindow]) -> [QuotaWindow] {
         var donors = BurnRateMonitor.SharedChartDonors(
-            eligibleKeys: Set(serverWindows.compactMap(BurnRateMonitor.fleetChartKey))
+            eligibleKeys: Set(serverWindows.compactMap(BurnRateMonitor.fleetChartKey)),
+            localWindows: localWindows
         )
         let shared = UnifiedSubscriptionPool.share(
             windows: windows, now: now, targetKeys: UnifiedSubscriptionPool.participantKeys
@@ -1085,23 +1086,38 @@ final class MonitorModel: ObservableObject {
     func chartHistorySamples(for row: DisplaySection) -> [AnomalyDetector.Sample] {
         let localIDs = localHistoryWindowIDs(for: row)
         let selected = row.section.windows.map(\.window)
-        let local = localIDs.isEmpty ? [] : historySamples()
-        func fleetDonor(for window: QuotaWindow) -> QuotaWindow? {
+        func donor(for window: QuotaWindow) -> BurnRateMonitor.SharedChartDonors.Source? {
             if window.sharedPoolOrigin == nil {
-                return BurnRateMonitor.fleetChartKey(window) == nil ? nil : window
+                return BurnRateMonitor.fleetChartKey(window) == nil ? nil : .fleet(window)
             }
             return sharedChartDonors.donor(for: window)
         }
-        let fleet = selected.contains { !localIDs.contains($0.id) && fleetDonor(for: $0) != nil }
-            ? BurnRateMonitor.loadSamples(historyURL: fleetChartHistoryURL) : []
+        let needsLocal = !localIDs.isEmpty || selected.contains {
+            if case .local = donor(for: $0) { return true }
+            return false
+        }
+        let needsFleet = selected.contains {
+            if case .fleet = donor(for: $0) { return !localIDs.contains($0.id) }
+            return false
+        }
+        let local = needsLocal ? historySamples() : []
+        let fleet = needsFleet ? BurnRateMonitor.loadSamples(historyURL: fleetChartHistoryURL) : []
         var seen = Set<String>()
         return selected.compactMap { window -> [AnomalyDetector.Sample]? in
             guard seen.insert(window.id).inserted else { return nil }
-            var samples = localIDs.contains(window.id)
-                ? local.filter { $0.providerKey == window.canonicalProviderKey && $0.windowId == window.id }
-                : fleetDonor(for: window).map {
-                    BurnRateMonitor.fleetChartSamples(for: $0, displayedAs: window, in: fleet)
-                } ?? []
+            var samples: [AnomalyDetector.Sample]
+            if localIDs.contains(window.id) {
+                samples = local.filter { $0.providerKey == window.canonicalProviderKey && $0.windowId == window.id }
+            } else {
+                switch donor(for: window) {
+                case .local(let source):
+                    samples = BurnRateMonitor.localAliasChartSamples(for: source, displayedAs: window, in: local)
+                case .fleet(let source):
+                    samples = BurnRateMonitor.fleetChartSamples(for: source, displayedAs: window, in: fleet)
+                case nil:
+                    samples = []
+                }
+            }
             // Real current readings can seed a graph immediately, including a
             // source with no stable identity yet. Never give one a fake time.
             if let current = BurnRateMonitor.chartSample(window, now: now),

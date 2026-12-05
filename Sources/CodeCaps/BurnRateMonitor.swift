@@ -82,6 +82,11 @@ enum BurnRateMonitor {
     /// Ephemeral chart attribution from the exact pool operation. Never infer
     /// the donor from a display row's collector or carry one across refreshes.
     struct SharedChartDonors {
+        enum Source: Equatable {
+            case local(QuotaWindow)
+            case fleet(QuotaWindow)
+        }
+
         private struct Reading: Hashable {
             let id: String
             let provider: String
@@ -99,30 +104,35 @@ enum BurnRateMonitor {
         }
 
         private let eligibleKeys: Set<String>
-        private var donors: [Reading: QuotaWindow] = [:]
+        private let localWindows: [QuotaWindow]
+        private var donors: [Reading: Source] = [:]
         private var ambiguous: Set<Reading> = []
 
-        init(eligibleKeys: Set<String> = []) { self.eligibleKeys = eligibleKeys }
+        init(eligibleKeys: Set<String> = [], localWindows: [QuotaWindow] = []) {
+            self.eligibleKeys = eligibleKeys
+            self.localWindows = localWindows
+        }
 
         mutating func record(display: QuotaWindow, donor: QuotaWindow) {
             let reading = Reading(display)
             guard !ambiguous.contains(reading) else { return }
-            guard let key = BurnRateMonitor.fleetChartKey(donor),
-                  eligibleKeys.contains(key) else {
+            let source: Source?
+            if donor.sharedPoolOrigin == nil && localWindows.contains(donor) {
+                source = .local(donor)
+            } else if let key = BurnRateMonitor.fleetChartKey(donor), eligibleKeys.contains(key) {
+                source = .fleet(donor)
+            } else {
+                source = nil
+            }
+            guard let source, donors[reading].map({ $0 == source }) ?? true else {
                 ambiguous.insert(reading)
                 donors.removeValue(forKey: reading)
                 return
             }
-            if let existing = donors[reading],
-               BurnRateMonitor.fleetChartKey(existing) != BurnRateMonitor.fleetChartKey(donor) {
-                ambiguous.insert(reading)
-                donors.removeValue(forKey: reading)
-            } else {
-                donors[reading] = donor
-            }
+            donors[reading] = source
         }
 
-        func donor(for display: QuotaWindow) -> QuotaWindow? { donors[Reading(display)] }
+        func donor(for display: QuotaWindow) -> Source? { donors[Reading(display)] }
     }
 
     static func chartSample(_ window: QuotaWindow, now: Date,
@@ -153,11 +163,25 @@ enum BurnRateMonitor {
         let target = display ?? window
         return samples.compactMap { sample in
             guard sample.providerKey == window.canonicalProviderKey, sample.windowId == key else { return nil }
-            return AnomalyDetector.Sample(providerKey: target.canonicalProviderKey, windowId: target.id,
-                                          observedAt: sample.observedAt, remainingPercent: sample.remainingPercent,
-                                          absoluteRemaining: sample.absoluteRemaining, accountKey: sample.accountKey,
-                                          resetAt: sample.resetAt, periodStart: sample.periodStart)
+            return chartSample(sample, displayedAs: target)
         }
+    }
+
+    static func localAliasChartSamples(for donor: QuotaWindow, displayedAs display: QuotaWindow,
+                                       in samples: [AnomalyDetector.Sample]) -> [AnomalyDetector.Sample] {
+        samples.compactMap { sample in
+            guard sample.providerKey == donor.canonicalProviderKey, sample.windowId == donor.id,
+                  sample.accountKey == donor.accountKey else { return nil }
+            return chartSample(sample, displayedAs: display)
+        }
+    }
+
+    private static func chartSample(_ sample: AnomalyDetector.Sample, displayedAs target: QuotaWindow)
+        -> AnomalyDetector.Sample {
+        AnomalyDetector.Sample(providerKey: target.canonicalProviderKey, windowId: target.id,
+                               observedAt: sample.observedAt, remainingPercent: sample.remainingPercent,
+                               absoluteRemaining: sample.absoluteRemaining, accountKey: sample.accountKey,
+                               resetAt: sample.resetAt, periodStart: sample.periodStart)
     }
 
     static func loadSamples(historyURL: URL? = nil) -> [AnomalyDetector.Sample] {
