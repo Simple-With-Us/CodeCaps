@@ -19,6 +19,38 @@ final class DataModeTests: XCTestCase {
         super.tearDown()
     }
 
+    func testLocalSharedQuotaAliasChartsTheDonorWithoutFleetOrLocalAlertAttribution() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("history.jsonl")
+        let now = Date()
+        let formatter = ISO8601DateFormatter()
+        func reading(ago: TimeInterval, remaining: Double) -> QuotaWindow {
+            QuotaWindow(id: "local-mac:xai:subscription", provider: "xAI", providerKey: "xai",
+                        sourceApp: "local-mac", label: "Subscription window", remainingPercent: remaining,
+                        window: "7d", occurredAt: formatter.string(from: now.addingTimeInterval(-ago)))
+        }
+        let earlier = reading(ago: 300, remaining: 73)
+        let latest = reading(ago: 120, remaining: 65)
+        BurnRateMonitor.record([earlier], now: now, historyURL: url)
+        defaults.set(true, forKey: "localEnabled")
+        defaults.set(false, forKey: "serverEnabled")
+        let model = MonitorModel(defaults: defaults, burnRateHistoryURL: url, presentsPipWindows: false)
+        model.skipsSnapshotIOForTesting = true
+        model.nowForTesting = { now }
+        model.localResultForTesting = LocalQuotaResult(windows: [latest])
+        model.refresh()
+        await model.refreshTaskForTesting?.value
+
+        XCTAssertTrue(model.serverWindowsForTesting.isEmpty)
+        let xai = try XCTUnwrap(model.unfilteredDisplaySections.first { $0.providerKey == "xai" })
+        let grok = try XCTUnwrap(model.unfilteredDisplaySections.first { $0.providerKey == "grok-bot" })
+        XCTAssertEqual(model.chartHistorySamples(for: xai).compactMap(\.remainingPercent), [73, 65])
+        XCTAssertEqual(model.chartHistorySamples(for: grok).compactMap(\.remainingPercent), [73, 65])
+        XCTAssertTrue(model.localHistoryWindowIDs(for: grok).isEmpty)
+        XCTAssertFalse(model.historySamples().contains { $0.providerKey == "grok-bot" })
+    }
+
     func testDisablingLocalReadInvalidatesPendingResult() async {
         let gate = AsyncGate()
         let model = MonitorModel(defaults: defaults)

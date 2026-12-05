@@ -108,7 +108,7 @@ final class BurnRateMonitorTests: XCTestCase {
             }
             XCTAssertEqual(Set(rows.map(\.canonicalProviderKey)), ["xai", "grok-bot"])
             for row in rows {
-                guard let donor = donors.donor(for: row) else {
+                guard case .fleet(let donor) = donors.donor(for: row) else {
                     XCTFail("Missing attributed donor for \(row.canonicalProviderKey)")
                     continue
                 }
