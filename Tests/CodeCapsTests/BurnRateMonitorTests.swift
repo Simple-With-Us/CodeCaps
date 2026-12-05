@@ -78,6 +78,50 @@ final class BurnRateMonitorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/local.jsonl"))
     }
 
+    func testSharedWeeklyChartUsesActualRemoteDonorWithoutCombiningDonors() {
+        let url = URL(fileURLWithPath: home + "/pool-chart.jsonl")
+        let now = Date()
+        let formatter = ISO8601DateFormatter()
+        func weekly(_ producer: String, ago: TimeInterval, percent: Double) -> QuotaWindow {
+            QuotaWindow(id: "xai:subscription", provider: "xAI", providerKey: "xai",
+                        label: "Subscription window", remainingPercent: percent, window: "7d",
+                        occurredAt: formatter.string(from: now.addingTimeInterval(-ago)),
+                        producerInstanceId: producer)
+        }
+        let earlier = weekly("producer-a", ago: 300, percent: 73)
+        let latest = weekly("producer-a", ago: 120, percent: 65)
+        let replacement = weekly("producer-b", ago: 60, percent: 85)
+        BurnRateMonitor.recordFleetChart([earlier, latest, replacement], now: now, historyURL: url)
+        let stored = BurnRateMonitor.loadSamples(historyURL: url)
+        let previousTarget = weekly("other-grok-reader", ago: 600, percent: 40)
+        var grok = UnifiedSubscriptionPool.adapt(previousTarget, for: "grok-bot")
+        grok.sharedPoolOrigin = nil
+        grok.id = "grok-bot:subscription"
+
+        func check(_ current: QuotaWindow, _ expected: [Double]) {
+            var donors = BurnRateMonitor.SharedChartDonors(
+                eligibleKeys: Set([earlier, latest, replacement].compactMap(BurnRateMonitor.fleetChartKey))
+            )
+            let rows = UnifiedSubscriptionPool.share(windows: [grok, current], now: now,
+                                                     targetKeys: ["xai", "grok-bot"]) { display, donor in
+                donors.record(display: display, donor: donor)
+            }
+            XCTAssertEqual(Set(rows.map(\.canonicalProviderKey)), ["xai", "grok-bot"])
+            for row in rows {
+                guard let donor = donors.donor(for: row) else {
+                    XCTFail("Missing attributed donor for \(row.canonicalProviderKey)")
+                    continue
+                }
+                let points = BurnRateMonitor.fleetChartSamples(for: donor, displayedAs: row, in: stored)
+                XCTAssertEqual(points.compactMap(\.remainingPercent), expected)
+                XCTAssertTrue(points.allSatisfy { $0.providerKey == row.canonicalProviderKey && $0.windowId == row.id })
+            }
+        }
+
+        check(latest, [73, 65])
+        check(replacement, [85])
+    }
+
     func testCurrentChartPointNeedsActualTimestampAndRemainingValue() {
         let now = Date()
         var window = QuotaWindow(id: "remote", provider: "Example", label: "7d", remainingPercent: 30,

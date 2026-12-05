@@ -505,6 +505,8 @@ final class MonitorModel: ObservableObject {
     @Published var customMarkDarkPaths: [String: String] {
         didSet { defaults.set(customMarkDarkPaths, forKey: "customMarkDarkPaths") }
     }
+    private var sharedChartDonors = BurnRateMonitor.SharedChartDonors()
+
     @Published private(set) var response = QuotaResponse(generatedAt: "") {
         didSet { sectionsCache = nil }
     }
@@ -1067,18 +1069,39 @@ final class MonitorModel: ObservableObject {
         return !ids.isEmpty && ids.isSubset(of: localHistoryWindowIDs(for: row))
     }
 
+    private func shareDashboardWindows(_ windows: [QuotaWindow]) -> [QuotaWindow] {
+        var donors = BurnRateMonitor.SharedChartDonors(
+            eligibleKeys: Set(serverWindows.compactMap(BurnRateMonitor.fleetChartKey))
+        )
+        let shared = UnifiedSubscriptionPool.share(
+            windows: windows, now: now, targetKeys: UnifiedSubscriptionPool.participantKeys
+        ) { display, donor in
+            donors.record(display: display, donor: donor)
+        }
+        sharedChartDonors = donors
+        return shared
+    }
+
     func chartHistorySamples(for row: DisplaySection) -> [AnomalyDetector.Sample] {
         let localIDs = localHistoryWindowIDs(for: row)
         let selected = row.section.windows.map(\.window)
         let local = localIDs.isEmpty ? [] : historySamples()
-        let fleet = selected.contains { !localIDs.contains($0.id) && BurnRateMonitor.fleetChartKey($0) != nil }
+        func fleetDonor(for window: QuotaWindow) -> QuotaWindow? {
+            if window.sharedPoolOrigin == nil {
+                return BurnRateMonitor.fleetChartKey(window) == nil ? nil : window
+            }
+            return sharedChartDonors.donor(for: window)
+        }
+        let fleet = selected.contains { !localIDs.contains($0.id) && fleetDonor(for: $0) != nil }
             ? BurnRateMonitor.loadSamples(historyURL: fleetChartHistoryURL) : []
         var seen = Set<String>()
         return selected.compactMap { window -> [AnomalyDetector.Sample]? in
             guard seen.insert(window.id).inserted else { return nil }
             var samples = localIDs.contains(window.id)
                 ? local.filter { $0.providerKey == window.canonicalProviderKey && $0.windowId == window.id }
-                : BurnRateMonitor.fleetChartSamples(for: window, in: fleet)
+                : fleetDonor(for: window).map {
+                    BurnRateMonitor.fleetChartSamples(for: $0, displayedAs: window, in: fleet)
+                } ?? []
             // Real current readings can seed a graph immediately, including a
             // source with no stable identity yet. Never give one a fake time.
             if let current = BurnRateMonitor.chartSample(window, now: now),
@@ -3023,9 +3046,7 @@ final class MonitorModel: ObservableObject {
             // local read failed outright and left no window behind: Cursor and
             // Grok Bot share xAI's quota, so a fresh xAI reading stands in for
             // them instead of the row sitting at "unavailable" (CC-210).
-            let unifiedMerged = UnifiedSubscriptionPool.share(
-                windows: merged, now: self.now,
-                targetKeys: UnifiedSubscriptionPool.participantKeys)
+            let unifiedMerged = self.shareDashboardWindows(merged)
             updatePoolServedKeys(from: unifiedMerged)
             var origins: [String: QuotaOrigin] = [:]
             for key in Set(unifiedMerged.map(\.canonicalProviderKey)) { origins[key] = .local }
@@ -3245,9 +3266,7 @@ final class MonitorModel: ObservableObject {
         let merged = QuotaLocalScope.localWindowsForMerge(localWindows, adopted: adoptedKept) + adoptedKept + fleetFallback
         // Same pool rule as the refresh path: an absent participant still
         // receives the shared reading (CC-210).
-        let unifiedMerged = UnifiedSubscriptionPool.share(
-            windows: merged, now: now,
-            targetKeys: UnifiedSubscriptionPool.participantKeys)
+        let unifiedMerged = shareDashboardWindows(merged)
         updatePoolServedKeys(from: unifiedMerged)
         originByProvider = Dictionary(uniqueKeysWithValues: Set(unifiedMerged.map(\.canonicalProviderKey)).map { ($0, .local) })
         response = QuotaResponse(generatedAt: ISO8601DateFormatter().string(from: now), windows: unifiedMerged)

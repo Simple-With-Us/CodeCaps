@@ -159,7 +159,10 @@ public enum UnifiedSubscriptionPool {
 
     /// Updates or injects the freshest reading across all participant providers present
     /// or expected in the window list.
-    public static func share(windows: [QuotaWindow], now: Date = Date(), targetKeys: Set<String>? = nil) -> [QuotaWindow] {
+    public static func share(
+        windows: [QuotaWindow], now: Date = Date(), targetKeys: Set<String>? = nil,
+        onReading: ((QuotaWindow, QuotaWindow) -> Void)? = nil
+    ) -> [QuotaWindow] {
         guard let best = freshestReading(in: windows, now: now) else {
             return windows
         }
@@ -198,6 +201,7 @@ public enum UnifiedSubscriptionPool {
                     // as a second collector report of Grok/xAI's one pool.
                     var current = window
                     current.sharedPoolOrigin = poolOrigin(of: window)
+                    onReading?(current, window)
                     result.append(current)
                 } else {
                     // Update this window with the fresher reading from best
@@ -240,7 +244,9 @@ public enum UnifiedSubscriptionPool {
                     // pool's own rows alone, so the Grok and xAI rows of one
                     // pool cannot tie on time and lose one of themselves.
                     updated.sharedPoolOrigin = donorOrigin
-                    result.append(updated.normalizedForExport())
+                    let display = updated.normalizedForExport()
+                    onReading?(display, best)
+                    result.append(display)
                 }
             } else {
                 result.append(window)
@@ -250,7 +256,9 @@ public enum UnifiedSubscriptionPool {
         let presentKeys = Set(windows.map(\.canonicalProviderKey))
         for key in keysToUpdate where !participantsHandled.contains(key) {
             if presentKeys.contains(key) || targetKeys != nil {
-                result.append(adapt(best, for: key))
+                let display = adapt(best, for: key)
+                onReading?(display, best)
+                result.append(display)
             }
         }
 
