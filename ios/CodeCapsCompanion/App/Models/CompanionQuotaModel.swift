@@ -1435,8 +1435,13 @@ public final class CompanionQuotaModel: ObservableObject {
 
     public func setRemoteResetProvider(_ provider: String, enabled: Bool) {
         let owners = items.filter { $0.providerKey == provider }.map(\.id)
-        if enabled { alarmProviderIds.formUnion(owners) }
-        else { alarmProviderIds.subtract(owners); alarmProviderIds.remove(provider) }
+        if enabled {
+            alarmProviderIds.formUnion(owners)
+            Task { await requestNotificationPermission() }
+        } else {
+            alarmProviderIds.subtract(owners)
+            alarmProviderIds.remove(provider)
+        }
         for index in items.indices { items[index].isAlarmEnabled = alarmProviderIds.contains(items[index].id) }
     }
 

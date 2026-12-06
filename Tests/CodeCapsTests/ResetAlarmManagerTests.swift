@@ -491,4 +491,28 @@ final class ResetAlarmManagerTests: XCTestCase {
         XCTAssertEqual(restored?.windowId, "7d")
         XCTAssertEqual(restored?.timestamp?.timeIntervalSince1970, date.timeIntervalSince1970)
     }
+
+    func testPerPlatformResetAlarmSelectionGatesOnlySelectedProviders() {
+        let manager = ResetAlarmManager(defaults: defaults)
+        var received: [ResetAlarmNotification] = []
+        manager.onNotification = { received.append($0) }
+        manager.allProvidersEnabled = false
+        manager.setProviderAlarm(true, for: "openai")
+        manager.setProviderAlarm(false, for: "anthropic")
+
+        let end = t0.addingTimeInterval(3_600)
+        _ = manager.evaluate(observations: [
+            week("openai", resetAt: end, remaining: 30, at: t0),
+            week("anthropic", resetAt: end, remaining: 30, at: t0),
+        ], now: t0)
+        let later = end.addingTimeInterval(60)
+        let returned = manager.evaluate(observations: [
+            week("openai", resetAt: end.addingTimeInterval(7 * 86_400), remaining: 100, at: later),
+            week("anthropic", resetAt: end.addingTimeInterval(7 * 86_400), remaining: 100, at: later),
+        ], now: later)
+
+        XCTAssertEqual(received.map(\.providerId), ["openai"])
+        XCTAssertEqual(returned.map(\.providerId), ["openai"])
+        XCTAssertEqual(Set(manager.detectedResetHistory.map(\.providerKey)), ["openai", "anthropic"])
+    }
 }

@@ -1912,6 +1912,10 @@ final class MonitorModel: ObservableObject {
         alarmManager.toggleProviderAlarm(for: rowId)
     }
 
+    func setProviderAlarm(_ enabled: Bool, for rowId: String) {
+        alarmManager.setProviderAlarm(enabled, for: rowId)
+    }
+
     /// Every reading the reset alarm watches: this Mac's rows, and each fleet
     /// machine's rows in a scope of their own.  Keyed by row, so a provider's
     /// bell covers it in both views.
