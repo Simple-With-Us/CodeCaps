@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import QuotaCore
 
@@ -102,25 +103,48 @@ final class AutoStartNudgeController: ObservableObject {
         guard let executable = resolveExecutable(names: command.executableNames, home: home) else {
             return .unavailable("CLI not installed")
         }
-        let basePath = "\(home.path)/.local/bin:\(home.path)/.antigravity/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        // The child's PATH is the user's own PATH first, then the well-known
+        // install directories, so CLIs installed anywhere the user can run
+        // them are found and keep the PATH their own subprocesses need.
+        let parentEnv = ProcessInfo.processInfo.environment
+        var pathDirs: [String] = []
+        func addPath(_ value: String) {
+            for dir in value.split(separator: ":") {
+                let dir = String(dir)
+                if !dir.isEmpty && !pathDirs.contains(dir) { pathDirs.append(dir) }
+            }
+        }
+        addPath(parentEnv["PATH"] ?? "")
+        addPath("\(home.path)/.local/bin:\(home.path)/.antigravity/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+        let basePath = pathDirs.joined(separator: ":")
         var env: [String: String] = ["PATH": basePath]
         var cleanup: (() -> Void)?
         if command.usesBrowserGuard {
-            if let stub = try? stubbedNoBrowserPath(base: basePath) {
-                env = [
-                    "PATH": stub.path,
-                    "BROWSER": "/usr/bin/true",
-                    "XDG_OPEN": "/usr/bin/true",
-                ]
-                cleanup = stub.cleanup
+            // Fail closed: without the no-browser stub the CLI could open a
+            // browser from the refresh loop, so a stub failure is a skip,
+            // never a run without the guard.
+            guard let stub = try? stubbedNoBrowserPath(base: basePath) else {
+                return .unavailable("Could not create the no-browser guard")
             }
+            env = [
+                "PATH": stub.path,
+                "BROWSER": "/usr/bin/true",
+                "XDG_OPEN": "/usr/bin/true",
+            ]
+            cleanup = stub.cleanup
         }
         defer { cleanup?() }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = command.arguments
-        var childEnv = ProcessInfo.processInfo.environment
+        // Minimal child environment: only what a CLI needs to run.  The
+        // parent app's full environment is never inherited, so unrelated
+        // app variables and credentials do not leak into spawned CLIs.
+        var childEnv: [String: String] = [:]
+        for key in ["LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "TMPDIR", "SHELL"] {
+            if let value = parentEnv[key] { childEnv[key] = value }
+        }
         childEnv["HOME"] = home.path
         childEnv["NO_COLOR"] = "1"
         childEnv.merge(env) { _, new in new }
@@ -141,16 +165,38 @@ final class AutoStartNudgeController: ObservableObject {
         try? out.fileHandleForWriting.close()
         try? err.fileHandleForWriting.close()
 
+        // Drain both pipes while the child runs: output larger than a pipe
+        // buffer would otherwise block the child until the deadline killed
+        // a healthy run as a spurious timeout.
+        let outTask = Task.detached { out.fileHandleForReading.readDataToEndOfFile() }
+        let errTask = Task.detached { err.fileHandleForReading.readDataToEndOfFile() }
+
         let deadline = Date().addingTimeInterval(20)
         while process.isRunning && Date() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         if process.isRunning {
+            // Escalate past SIGTERM and wait for exit before returning, so a
+            // timed-out child cannot outlive the nudge and overlap the next
+            // session for the same key.
             process.terminate()
+            let graceDeadline = Date().addingTimeInterval(2)
+            while process.isRunning && Date() < graceDeadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                let killDeadline = Date().addingTimeInterval(2)
+                while process.isRunning && Date() < killDeadline {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+            }
+            _ = await outTask.value
+            _ = await errTask.value
             return .timedOut
         }
-        let stdoutData = out.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = err.fileHandleForReading.readDataToEndOfFile()
+        let stdoutData = await outTask.value
+        let stderrData = await errTask.value
         let stdoutText = String(data: stdoutData, encoding: .utf8) ?? ""
         let stderrText = String(data: stderrData, encoding: .utf8) ?? ""
         let combined = stdoutText + "\n" + stderrText
@@ -161,13 +207,17 @@ final class AutoStartNudgeController: ObservableObject {
     }
 
     private nonisolated static func resolveExecutable(names: [String], home: URL) -> String? {
-        let directories = [
+        var directories = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":").map(String.init)
+        for dir in [
             home.appendingPathComponent(".local/bin").path,
             home.appendingPathComponent(".antigravity/bin").path,
             "/opt/homebrew/bin",
             "/usr/local/bin",
             "/usr/bin",
-        ]
+        ] where !directories.contains(dir) {
+            directories.append(dir)
+        }
         let fm = FileManager.default
         for name in names {
             for dir in directories {
