@@ -174,8 +174,16 @@ public struct WidgetQuotaQuery: EntityQuery {
     }
 
     private static func currentQuotas() -> [WidgetQuotaEntity] {
+        quotaEntities(from: WidgetSnapshotStore.readSnapshot().platforms)
+    }
+
+    /// The picker's rows for a parsed snapshot, factored out of the
+    /// snapshot read so the wire-parse contract tests can drive the exact
+    /// enumeration the edit sheet shows:  every window of every platform,
+    /// deduplicated by its allowance identity, in snapshot order.
+    static func quotaEntities(from platforms: [WidgetPlatformItem]) -> [WidgetQuotaEntity] {
         var seen = Set<String>()
-        return WidgetSnapshotStore.readSnapshot().platforms.flatMap { platform in
+        return platforms.flatMap { platform in
             platform.windows.compactMap { window in
                 let id = platform.quotaChoiceID(for: window)
                 guard seen.insert(id).inserted else { return nil }
