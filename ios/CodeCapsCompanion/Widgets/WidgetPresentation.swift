@@ -1059,12 +1059,20 @@ public enum WidgetPresentation {
         // windows payload but were not in the manifest.  An empty manifest
         // keeps the legacy "first-seen-wins" order (the offline-fallback path).
         let manifest = envelope.providerGroups ?? []
+        // Two manifest groups can alias to one canonical key (muse and
+        // muse-assist, zcode and glm, kimi and moonshot):  building a
+        // platform per entry made two items with one id, so the overview
+        // widgets rendered the plan twice and the header counted both.
+        // The phone's parse keeps the first occurrence of each key
+        // (CC-214);  this twin now does the same (owner, 2026-12-06:
+        // Muse Assist twice in both widget variants).
+        var seenManifestKeys = Set<String>()
         let manifestKeys: [String] = manifest.isEmpty
             ? platformKeyOrder
             : manifest.compactMap { group in
                 let key = canonicalManifestKey(provider: group.provider, providerKey: group.providerKey, via: group.via)
                 return key.isEmpty ? nil : key
-            }
+            }.filter { seenManifestKeys.insert($0).inserted }
 
         for platKey in manifestKeys {
             guard let group = platformGroups[platKey] else { continue }
