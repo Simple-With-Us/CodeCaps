@@ -135,9 +135,9 @@ class ConfigDriftTests(unittest.TestCase):
 
 
 class FailureThresholdTests(unittest.TestCase):
-    def test_ship_monitor_needs_three_misses_in_a_row(self):
+    def test_ship_monitor_needs_twenty_four_misses_in_a_row(self):
         config = reporter.build_monitor_config(SHIP, "26,56 * * * *")
-        self.assertEqual(config["failure_issue_threshold"], 3)
+        self.assertEqual(config["failure_issue_threshold"], 24)
         self.assertEqual(config["recovery_threshold"], 1)
         self.assertEqual(config["checkin_margin"], reporter.DEFAULT_CHECKIN_MARGIN)
         self.assertEqual(config["max_runtime"], reporter.DEFAULT_MAX_RUNTIME)
@@ -153,7 +153,7 @@ class FailureThresholdTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             checkins = [payload for item_type, payload in sent if item_type == "check_in"]
             self.assertEqual(len(checkins), 1, action)
-            self.assertEqual(checkins[0]["monitor_config"]["failure_issue_threshold"], 3)
+            self.assertEqual(checkins[0]["monitor_config"]["failure_issue_threshold"], 24)
             self.assertEqual(checkins[0]["monitor_config"]["recovery_threshold"], 1)
 
 
