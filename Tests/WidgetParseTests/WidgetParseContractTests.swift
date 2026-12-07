@@ -716,4 +716,78 @@ final class WidgetParseContractTests: XCTestCase {
         }
         XCTAssertEqual(admitted.map(\.id), [codingPlan])
     }
+
+    /// Two manifest groups can alias to one canonical key (the server's
+    /// `muse` group and an added `muse-assist` group both canonicalize to
+    /// muse-assist, the same aliasing the phone hit with zcode/glm and
+    /// kimi/moonshot in CC-214).  The phone's parse keeps the first
+    /// occurrence of each key;  the widget's parse built one platform per
+    /// manifest entry, so the overview widgets rendered Muse Assist twice
+    /// and the header counted both rows (owner, 2026-12-06).
+    func testWidgetManifestAliasGroupsBuildOnePlatform() throws {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let reset = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3 * 86_400))
+        let payload: [String: Any] = [
+            "windows": [
+                wire("muse:weekly", "muse-assist", "weekly", 60, "Free weekly limit",
+                     stamp: stamp, reset: reset),
+                wire("muse:extra", "muse-assist", nil, 81, "Additional tokens",
+                     stamp: stamp, reset: reset),
+                wire("[\"producer\",\"Mac.Jays.Services\",\"minimax:general\"]", "minimax", "5h", 99,
+                     "5-hour window", model: "general", stamp: stamp, reset: reset),
+                wire("[\"producer\",\"Mac.Jays.Services\",\"minimax:general:weekly\"]", "minimax", "weekly", 99,
+                     "7-day window", model: "general", stamp: stamp, reset: reset),
+            ],
+            "providerGroups": [
+                ["provider": "muse", "providerLabel": "Muse Assist"],
+                ["provider": "muse-assist", "providerLabel": "Muse Assist"],
+                ["provider": "minimax", "providerLabel": "MiniMax"],
+            ],
+        ]
+        let parsed = WidgetPresentation.parseSnapshot(
+            data: try JSONSerialization.data(withJSONObject: payload))
+        XCTAssertEqual(parsed.filter { $0.id == "muse-assist" }.count, 1,
+                       "aliased manifest groups build one platform, not one per entry: \(parsed.map(\.id))")
+        XCTAssertEqual(parsed.count, 2, "one Muse Assist and one MiniMax: \(parsed.map(\.id))")
+        XCTAssertEqual(parsed.first { $0.id == "muse-assist" }?.windows.count, 2)
+    }
+
+    /// The widget edit sheet's Quotas picker is fed by this enumeration:
+    /// every window of every parsed platform, in snapshot order, deduped
+    /// by allowance identity.  A platform whose plan carries a 5-hour and
+    /// a 7-day window (MiniMax's pushed series shape) must offer both in
+    /// the picker, and Muse Assist must offer its weekly window and its
+    /// extra allowance exactly once even when its platform was built from
+    /// aliased manifest groups.
+    func testWidgetQuotaPickerOffersEveryParsedWindow() throws {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let reset = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3 * 86_400))
+        let payload: [String: Any] = [
+            "windows": [
+                wire("muse:weekly", "muse-assist", "weekly", 60, "Free weekly limit",
+                     stamp: stamp, reset: reset),
+                wire("muse:extra", "muse-assist", nil, 81, "Additional tokens",
+                     stamp: stamp, reset: reset),
+                wire("[\"producer\",\"Mac.Jays.Services\",\"minimax:general\"]", "minimax", "5h", 99,
+                     "5-hour window", model: "general", stamp: stamp, reset: reset),
+                wire("[\"producer\",\"Mac.Jays.Services\",\"minimax:general:weekly\"]", "minimax", "weekly", 99,
+                     "7-day window", model: "general", stamp: stamp, reset: reset),
+            ],
+            "providerGroups": [
+                ["provider": "muse", "providerLabel": "Muse Assist"],
+                ["provider": "muse-assist", "providerLabel": "Muse Assist"],
+                ["provider": "minimax", "providerLabel": "MiniMax"],
+            ],
+        ]
+        let parsed = WidgetPresentation.parseSnapshot(
+            data: try JSONSerialization.data(withJSONObject: payload))
+        let entities = WidgetQuotaQuery.quotaEntities(from: parsed)
+        XCTAssertEqual(entities.filter { $0.title == "MiniMax" }.map(\.subtitle),
+                       ["5-hour window", "7-day window"],
+                       "both MiniMax plan windows are pickable")
+        XCTAssertEqual(entities.filter { $0.title == "Muse Assist" }.map(\.subtitle),
+                       ["Extra", "7-day window"],
+                       "the extra allowance and the weekly window, once each")
+        XCTAssertEqual(entities.count, 4, "no window lost, none duplicated: \(entities.map(\.id))")
+    }
 }
