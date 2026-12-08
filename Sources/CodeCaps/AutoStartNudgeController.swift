@@ -52,9 +52,11 @@ final class AutoStartNudgeController: ObservableObject {
         let matches = waitingCandidates.values
             .filter { $0.platformKey == platformKey }
             .sorted { $0.cadence.rawValue < $1.cadence.rawValue }
-        if let first = matches.first {
-            let cadences = matches.map(\.cadence.title).joined(separator: ", ")
-            return "\(cadences): \(first.reason.summary)"
+        if !matches.isEmpty {
+            // Each cadence reports its own reason: a 5h window whose timer
+            // ended and a 7d window that never started are different states.
+            return matches.map { "\($0.cadence.title): \($0.reason.summary)" }
+                .joined(separator: "; ")
         }
         return lastNudgeStatus[platformKey]
     }
@@ -73,16 +75,21 @@ final class AutoStartNudgeController: ObservableObject {
             guard let command = AutoStartPlatformCommand.command(for: candidate.platformKey) else { continue }
             if let until = signInBackoffUntil[candidate.platformKey], now < until { continue }
             if let last = lastAttemptAt[key], now.timeIntervalSince(last) < Self.nudgeCooldown { continue }
-            guard !inFlightKeys.contains(key) else { continue }
+            // Serialize by executable, not by platform|cadence: the two
+            // Antigravity pools share the one `agy` binary, and two
+            // concurrent `agy -p` runs can both reach its interactive
+            // sign-in path.  Cooldowns above stay per platform|cadence.
+            let flightKey = command.executableNames.first ?? candidate.platformKey
+            guard !inFlightKeys.contains(flightKey) else { continue }
 
             lastAttemptAt[key] = now
-            inFlightKeys.insert(key)
+            inFlightKeys.insert(flightKey)
             let home = homeDirectory
             let runner = self.runner
             Task { @MainActor [weak self] in
                 let outcome = await runner(command, home)
                 guard let self else { return }
-                self.inFlightKeys.remove(key)
+                self.inFlightKeys.remove(flightKey)
                 switch outcome {
                 case .succeeded:
                     let stamp = now.formatted(date: .omitted, time: .shortened)
@@ -165,11 +172,14 @@ final class AutoStartNudgeController: ObservableObject {
         try? out.fileHandleForWriting.close()
         try? err.fileHandleForWriting.close()
 
-        // Drain both pipes while the child runs: output larger than a pipe
-        // buffer would otherwise block the child until the deadline killed
-        // a healthy run as a spurious timeout.
-        let outTask = Task.detached { out.fileHandleForReading.readDataToEndOfFile() }
-        let errTask = Task.detached { err.fileHandleForReading.readDataToEndOfFile() }
+        // Drain both pipes asynchronously while the child runs: output
+        // larger than a pipe buffer would otherwise block the child until
+        // the deadline killed a healthy run as a spurious timeout.  The
+        // handler runs on the file handle's own queue (no blocked pool
+        // thread) and keeps at most `drainCap` bytes, so a verbose CLI
+        // cannot grow this app's memory without bound.
+        let outDrain = PipeDrain(handle: out.fileHandleForReading)
+        let errDrain = PipeDrain(handle: err.fileHandleForReading)
 
         let deadline = Date().addingTimeInterval(20)
         while process.isRunning && Date() < deadline {
@@ -191,16 +201,26 @@ final class AutoStartNudgeController: ObservableObject {
                     try? await Task.sleep(nanoseconds: 50_000_000)
                 }
             }
-            _ = await outTask.value
-            _ = await errTask.value
+            // A descendant can keep a pipe open past the child's death, so
+            // the drains get a bounded grace, never an unbounded wait.  The
+            // captured output still gets its sign-in check: a CLI that
+            // printed a sign-in prompt and then hung is a sign-in skip with
+            // its six-hour backoff, not a plain timeout retried next cycle.
+            await outDrain.waitForEOF(timeout: 1)
+            await errDrain.waitForEOF(timeout: 1)
+            let timedOutText = outDrain.text + "\n" + errDrain.text
+            if AutoStartPlatformCommand.mentionsSignIn(timedOutText) {
+                return .signInRequired
+            }
             return .timedOut
         }
-        let stdoutData = await outTask.value
-        let stderrData = await errTask.value
-        let stdoutText = String(data: stdoutData, encoding: .utf8) ?? ""
-        let stderrText = String(data: stderrData, encoding: .utf8) ?? ""
-        let combined = stdoutText + "\n" + stderrText
-        if AutoStartPlatformCommand.mentionsSignIn(combined) {
+        await outDrain.waitForEOF(timeout: 2)
+        await errDrain.waitForEOF(timeout: 2)
+        let combined = outDrain.text + "\n" + errDrain.text
+        // A successful run is a success even when its output happens to
+        // contain a generic word like "login": the sign-in classification
+        // (and its six-hour backoff) is only for runs that actually failed.
+        if process.terminationStatus != 0, AutoStartPlatformCommand.mentionsSignIn(combined) {
             return .signInRequired
         }
         return process.terminationStatus == 0 ? .succeeded : .unavailable("CLI exited with status \(process.terminationStatus)")
@@ -230,14 +250,72 @@ final class AutoStartNudgeController: ObservableObject {
         return nil
     }
 
+    /// Asynchronous, capped pipe drain: `readabilityHandler` fires on the
+    /// handle's own dispatch queue, so nothing blocks a cooperative-pool
+    /// thread, and retained output is capped so a verbose child cannot
+    /// grow memory without bound (excess output is read and discarded).
+    private final class PipeDrain: @unchecked Sendable {
+        static let cap = 256 * 1024
+        private let lock = NSLock()
+        private var data = Data()
+        private var sawEOF = false
+
+        init(handle: FileHandle) {
+            handle.readabilityHandler = { [weak self] handle in
+                let chunk = handle.availableData
+                guard let self else { return }
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    self.lock.lock()
+                    self.sawEOF = true
+                    self.lock.unlock()
+                    return
+                }
+                self.lock.lock()
+                if self.data.count < Self.cap {
+                    self.data.append(chunk.prefix(Self.cap - self.data.count))
+                }
+                self.lock.unlock()
+            }
+        }
+
+        var isEOF: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return sawEOF
+        }
+
+        var text: String {
+            lock.lock()
+            defer { lock.unlock() }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+
+        /// Bounded EOF wait: a descendant holding the pipe open must not
+        /// block the nudge past `timeout`.
+        func waitForEOF(timeout: TimeInterval) async {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !isEOF && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+    }
+
     private nonisolated static func stubbedNoBrowserPath(base: String) throws -> (path: String, cleanup: () -> Void) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("codecaps-nudge-nobrowser-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for tool in ["open", "xdg-open"] {
-            let script = dir.appendingPathComponent(tool)
-            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: script)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for tool in ["open", "xdg-open"] {
+                let script = dir.appendingPathComponent(tool)
+                try Data("#!/bin/sh\nexit 0\n".utf8).write(to: script)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            }
+        } catch {
+            // A half-written stub directory must not leak into the temp
+            // directory when a write or permission change fails midway.
+            try? FileManager.default.removeItem(at: dir)
+            throw error
         }
         return (path: "\(dir.path):\(base)", cleanup: { try? FileManager.default.removeItem(at: dir) })
     }
