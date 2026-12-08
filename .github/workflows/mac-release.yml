@@ -396,13 +396,23 @@ jobs:
             mkdir -p "$cli_dir"
             curl -fsSL https://sentry.io/get-cli/ \
               | env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
-                  INSTALL_DIR="$cli_dir" SENTRY_CLI_VERSION="" sh 2>&1 || true
+                  INSTALL_DIR="$cli_dir" SENTRY_CLI_VERSION="3.4.0" sh 2>&1 || true
             export PATH="$cli_dir:$PATH:/opt/homebrew/bin"
           fi
           if ! command -v sentry-cli >/dev/null 2>&1; then
             echo "::error::sentry-cli is missing; no dSYM was uploaded"
             exit 1
           fi
+          # Sentry CLI v4 renamed the command to `sentry` and changed
+          # commands and flags, so a v4 binary invoked as sentry-cli exits
+          # rc=1 at startup.  The installer above pins 3.4.0; assert the
+          # resolved binary really is v3 before the upload runs.
+          cli_version="$(sentry-cli --version 2>/dev/null | awk '{print $NF}')"
+          if [[ "$cli_version" != 3.* ]]; then
+            echo "::error::sentry-cli 3.x is required (the installer pins 3.4.0) but the resolved binary reports '${cli_version:-no version}'; no dSYM was uploaded"
+            exit 1
+          fi
+          echo "sentry-cli version: $cli_version"
           # SENTRY_AUTH_TOKEN_FULLSCOPE lived in Fleet-OPS prod /, which no
           # scoped token reads.  SENTRY_AUTH_TOKEN from the CodeCaps project,
           # or the repository secret of the same name, is the API token.  It

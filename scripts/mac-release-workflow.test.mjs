@@ -273,6 +273,17 @@ test('the Sentry upload keeps the full-scope token away from the installer and r
   assert.match(sentry, /\*:\/\/\*\|\*@\*\)\n[^\n]*looks like a DSN[^\n]*\n\s+exit 1/);
 });
 
+test('the Sentry upload pins sentry-cli 3.4.0 and asserts the resolved major version', () => {
+  // Sentry CLI v4 renamed the command to `sentry`, so an unpinned installer
+  // fallback fetches a binary that refuses to run as sentry-cli.  The step
+  // pins 3.4.0 and asserts the resolved binary is v3 before uploading.
+  const sentry = step(code, 'Upload Sentry debug files');
+  assert.match(sentry, /SENTRY_CLI_VERSION="3\.4\.0"/);
+  assert.doesNotMatch(sentry, /SENTRY_CLI_VERSION=""/);
+  assert.match(sentry, /cli_version="\$\(sentry-cli --version/);
+  assert.match(sentry, /sentry-cli 3\.x is required/);
+});
+
 test('Apple Silicon packaging fails closed without an exact arm64 executable and feed item', () => {
   const build = read('script/build_and_run.sh');
   const appcast = read('script/make_appcast.sh');
