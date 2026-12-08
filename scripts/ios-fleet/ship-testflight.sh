@@ -786,6 +786,7 @@ upload_sentry_artifacts() {
     sentry_report_failure "sentry-cli is missing, so no dSYM and no Size Analysis build was uploaded"
     return 0
   fi
+  log "sentry: sentry-cli version: $(sentry-cli --version 2>&1 || printf 'unknown')"
   local dsn_project projects p
   if ! dsn_project="$(sentry_dsn_project)"; then
     # Without the DSN project the dSYM lands in the app's own project only,
