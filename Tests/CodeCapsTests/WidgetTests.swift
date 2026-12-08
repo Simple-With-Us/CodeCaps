@@ -147,11 +147,11 @@ final class WidgetTests: XCTestCase {
     func testWidgetAgesItsReadingsByTheSharedRule() throws {
         let source = try readSource(at: Self.widgetPresentationURL)
         XCTAssertTrue(
-            source.contains("QuotaFreshnessRule.isFresh(observedAt: observedAt, resetAt: resetAt, now: now)"),
+            source.contains("QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)"),
             "the widget must ask the shared freshness rule about a window"
         )
         XCTAssertTrue(
-            source.contains("QuotaFreshnessRule.isReadingRecent(observedAt: observedAt, now: now)"),
+            source.contains("QuotaFreshnessRule.isReadingRecent(observedAt: freshnessObservation(now: now), now: now)"),
             "the widget must age a reading by the shared rule"
         )
         XCTAssertFalse(
