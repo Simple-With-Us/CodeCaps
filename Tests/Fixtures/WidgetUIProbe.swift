@@ -359,11 +359,29 @@ import AppIntents
   let antiParsed = WidgetPresentation.parseSnapshot(data: try JSONSerialization.data(withJSONObject:["windows":antiPayload]))
   let geminiPlatform = antiParsed.first { $0.id == "antigravity-gemini" }!
   let antiEntry = CodeCapsWidgetEntry(date:Date(), platforms:[geminiPlatform], lastUpdated:Date())
+  // The untimed Extra and timed weekly track have the same pixel center.
+  let alignedBars = HStack(spacing: 0) {
+   CompanionUsageBar(remainingPercent: 100, elapsedFraction: 0.5, height: 10).frame(width: 100)
+   CompanionUsageBar(remainingPercent: 100, height: 10).frame(width: 100)
+  }.background(.white).environment(\.colorScheme, .light)
+  let alignmentRenderer = ImageRenderer(content: alignedBars)
+  alignmentRenderer.scale = 2
+  guard let alignmentImage = alignmentRenderer.cgImage else { fatalError("Meter alignment render unavailable") }
+  let alignmentBitmap = NSBitmapImageRep(cgImage: alignmentImage)
+  func barRows(at x: Int) -> [Int] {
+   (0..<alignmentBitmap.pixelsHigh).filter { y in
+    guard let color = alignmentBitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+    return color.greenComponent - color.redComponent > 0.10
+   }
+  }
+  let timedRows = barRows(at: 50)
+  precondition(!timedRows.isEmpty && timedRows == barRows(at: 250),
+               "Pace marker changed the vertical position of the usage track")
   for (name,scheme) in [("light",ColorScheme.light),("dark",ColorScheme.dark)] {
    let view=HStack(alignment:.top,spacing:20) {
     VStack {
      Text("Large overview").font(.caption)
-     OverviewLargeView(entry:entry).frame(width:338,height:354)
+     OverviewLargeView(entry:entry, usesPhoneRows:true).frame(width:338,height:354)
     }
     VStack {
      Text("In-widget plan details").font(.caption)
@@ -377,7 +395,7 @@ import AppIntents
    let antiView=HStack(alignment:.top,spacing:20) {
     VStack {
      Text("Large overview (antigravity pool)").font(.caption)
-     OverviewLargeView(entry:antiEntry).frame(width:338,height:354)
+     OverviewLargeView(entry:antiEntry, usesPhoneRows:true).frame(width:338,height:354)
     }
     VStack {
      Text("In-widget plan details (antigravity pool)").font(.caption)
@@ -391,3 +409,4 @@ import AppIntents
   }
  }
 }
+
