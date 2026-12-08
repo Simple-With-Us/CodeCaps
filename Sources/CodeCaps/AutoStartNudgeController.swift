@@ -24,10 +24,27 @@ final class AutoStartNudgeController: ObservableObject {
     private var monitor = AutoStartWindowMonitor()
     private var lastAttemptAt: [String: Date] = [:]
     private var signInBackoffUntil: [String: Date] = [:]
+    private var nudgedEpisodes: [String: String] = [:]
     private var inFlightKeys = Set<String>()
 
     static let nudgeCooldown: TimeInterval = 30 * 60
     static let signInBackoff: TimeInterval = 6 * 3_600
+    private static let lastAttemptKey = "autoStartNudgeLastAttemptV1"
+    private static let signInBackoffKey = "autoStartNudgeSignInBackoffV1"
+
+    private func persistLimits() {
+        defaults.set(Self.encodeDates(lastAttemptAt), forKey: Self.lastAttemptKey)
+        defaults.set(Self.encodeDates(signInBackoffUntil), forKey: Self.signInBackoffKey)
+    }
+
+    private static func encodeDates(_ dates: [String: Date]) -> [String: Double] {
+        dates.mapValues { $0.timeIntervalSince1970 }
+    }
+
+    private static func loadDates(from defaults: UserDefaults, key: String) -> [String: Date] {
+        guard let stored = defaults.dictionary(forKey: key) as? [String: Double] else { return [:] }
+        return stored.mapValues { Date(timeIntervalSince1970: $0) }
+    }
 
     init(
         defaults: UserDefaults = .standard,
@@ -38,6 +55,11 @@ final class AutoStartNudgeController: ObservableObject {
         self.homeDirectory = homeDirectory
         self.preferences = AutoStartPreferences.load(from: defaults)
         self.runner = runner ?? Self.defaultRunner
+        // The cooldown and the sign-in backoff survive a relaunch: without
+        // this, a restarted app re-nudged a still-waiting window at once
+        // and re-asked a CLI that had already demanded sign-in.
+        self.lastAttemptAt = Self.loadDates(from: defaults, key: Self.lastAttemptKey)
+        self.signInBackoffUntil = Self.loadDates(from: defaults, key: Self.signInBackoffKey)
     }
 
     func isEnabled(platformKey: String, cadence: AutoStartCadence) -> Bool {
@@ -69,20 +91,35 @@ final class AutoStartNudgeController: ObservableObject {
             nextWaiting[key] = candidate
         }
         waitingCandidates = nextWaiting
+        // Episodes that ended (or changed reason) lose their receipt, so a
+        // later, genuinely new waiting episode is nudged again.
+        nudgedEpisodes = nudgedEpisodes.filter { key, reason in
+            nextWaiting[key]?.reason.rawValue == reason
+        }
 
         for (key, candidate) in nextWaiting {
             guard isEnabled(platformKey: candidate.platformKey, cadence: candidate.cadence) else { continue }
             guard let command = AutoStartPlatformCommand.command(for: candidate.platformKey) else { continue }
-            if let until = signInBackoffUntil[candidate.platformKey], now < until { continue }
+            // The sign-in backoff is checked below under the executable
+            // key, so one pool's sign-in request also suppresses the other
+            // pool that shares the same CLI and the same saved login.
             if let last = lastAttemptAt[key], now.timeIntervalSince(last) < Self.nudgeCooldown { continue }
             // Serialize by executable, not by platform|cadence: the two
             // Antigravity pools share the one `agy` binary, and two
             // concurrent `agy -p` runs can both reach its interactive
             // sign-in path.  Cooldowns above stay per platform|cadence.
             let flightKey = command.executableNames.first ?? candidate.platformKey
+            if let until = signInBackoffUntil[flightKey], now < until { continue }
             guard !inFlightKeys.contains(flightKey) else { continue }
+            // One successful nudge per waiting episode: while the monitor
+            // keeps reporting the same candidate with the same reason, do
+            // not spend another CLI run every cooldown.  The receipt is
+            // cleared below when the candidate disappears (a fresh reading
+            // shows an active timer) or its reason changes.
+            if nudgedEpisodes[key] == candidate.reason.rawValue { continue }
 
             lastAttemptAt[key] = now
+            persistLimits()
             inFlightKeys.insert(flightKey)
             let home = homeDirectory
             let runner = self.runner
@@ -92,10 +129,12 @@ final class AutoStartNudgeController: ObservableObject {
                 self.inFlightKeys.remove(flightKey)
                 switch outcome {
                 case .succeeded:
+                    self.nudgedEpisodes[key] = candidate.reason.rawValue
                     let stamp = now.formatted(date: .omitted, time: .shortened)
                     self.lastNudgeStatus[candidate.platformKey] = "Nudged \(candidate.cadence.title) at \(stamp)"
                 case .signInRequired:
-                    self.signInBackoffUntil[candidate.platformKey] = now.addingTimeInterval(Self.signInBackoff)
+                    self.signInBackoffUntil[flightKey] = now.addingTimeInterval(Self.signInBackoff)
+                    self.persistLimits()
                     self.lastNudgeStatus[candidate.platformKey] = "Sign-in required — skipped"
                 case .timedOut:
                     self.lastNudgeStatus[candidate.platformKey] = "Nudge timed out"
