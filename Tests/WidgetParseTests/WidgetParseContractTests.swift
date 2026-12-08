@@ -123,6 +123,48 @@ final class WidgetParseContractTests: XCTestCase {
         }
     }
 
+    func testMuseConfirmationRevalidatesWithoutRestampingMeasurement() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let iso = ISO8601DateFormatter()
+        let measured = now.addingTimeInterval(-86_400)
+        let confirmation = now.addingTimeInterval(-60)
+        let reset = now.addingTimeInterval(3_600)
+        for (stamp, expected) in [(iso.string(from: confirmation) as Any, true),
+                                  (iso.string(from: now.addingTimeInterval(60)) as Any, false),
+                                  (iso.string(from: measured.addingTimeInterval(-1)) as Any, false),
+                                  ("not a date" as Any, false), (42 as Any, false)] {
+            var weekly = wire("fixture:muse-assist:weekly", "muse-assist", "7d", 29,
+                              "Weekly", stamp: iso.string(from: measured), reset: iso.string(from: reset))
+            var extra = wire("fixture:muse-assist:extra", "muse-assist", "other", 81,
+                             "Extra allowance", stamp: iso.string(from: measured), reset: iso.string(from: reset))
+            extra.removeValue(forKey: "resetAt")
+            weekly["confirmedAt"] = stamp
+            extra["confirmedAt"] = stamp
+            let parsed = WidgetPresentation.parseSnapshot(
+                data: try JSONSerialization.data(withJSONObject: ["windows": [weekly, extra]]), now: now)
+            let windows = try XCTUnwrap(parsed.first { $0.id == "muse-assist" }?.windows)
+            XCTAssertEqual(windows.count, 2)
+            XCTAssertEqual(Set(windows.compactMap(\.remainingPercent)), [29, 81])
+            for window in windows {
+                XCTAssertEqual(window.observedAt, measured)
+                XCTAssertEqual(window.isFresh(now: now), expected)
+            }
+        }
+
+        let weekly = CompanionWindowItem(id: "weekly", label: "Weekly", cadence: "7d",
+            remainingPercent: 29, resetAt: reset, reportedAt: measured, confirmedAt: confirmation)
+        let roundTrip = try JSONDecoder().decode(CompanionWindowItem.self, from: JSONEncoder().encode(weekly))
+        XCTAssertEqual(roundTrip.reportedAt, measured)
+        XCTAssertEqual(roundTrip.confirmedAt, confirmation)
+        XCTAssertEqual(roundTrip.remainingPercent, 29)
+        XCTAssertTrue(roundTrip.isFresh(now: now))
+        XCTAssertNil(roundTrip.staleReadingCue(now: now))
+        XCTAssertFalse(roundTrip.isFreshForSourceDiscrepancy(now: now))
+        XCTAssertFalse(roundTrip.isFresh(now: reset))
+        XCTAssertNil(QuotaFreshnessRule.validConfirmation(reset, measuredAt: measured,
+                                                           resetAt: reset, now: reset))
+    }
+
     func testReportedOnlyAntigravityDetailKeepsItsReadingDate() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let iso = ISO8601DateFormatter()
