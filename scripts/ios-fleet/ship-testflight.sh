@@ -778,6 +778,7 @@ upload_sentry_artifacts() {
     log "sentry: sentry-cli not on PATH; trying official installer"
     if ! curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION="" bash >"${LOG_DIR}/sentry-cli-install.log" 2>&1; then
       sentry_report_failure "sentry-cli could not be installed, so no dSYM and no Size Analysis build was uploaded; see ${LOG_DIR}/sentry-cli-install.log"
+      cat "${LOG_DIR}/sentry-cli-install.log" 2>/dev/null || true
       return 0
     fi
     export PATH="${HOME}/.sentry-cli:${PATH}:/opt/homebrew/bin"
