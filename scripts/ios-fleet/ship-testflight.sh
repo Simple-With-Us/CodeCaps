@@ -837,6 +837,7 @@ upload_sentry_artifacts() {
         log "sentry: build upload ok for project=${p}"
       else
         sentry_report_failure "sentry build upload failed for project=${p} (rc=${build_rc}); see ${LOG_DIR}/sentry-build-upload-${p}.log"
+        cat "${LOG_DIR}/sentry-build-upload-${p}.log" 2>/dev/null || true
       fi
     else
       log "sentry: skipping the Size Analysis build upload for project=${p}; the DSN project (${dsn_project}) holds the events and the quota is 100 builds a month"
