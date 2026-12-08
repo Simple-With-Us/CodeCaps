@@ -10,6 +10,14 @@ import AppKit
 
 // MARK: - Cross-Platform Color Helpers
 
+private var prefersPhoneOverviewRows: Bool {
+    #if os(iOS)
+    true
+    #else
+    false
+    #endif
+}
+
 enum WidgetColors {
     static var background: Color {
         #if canImport(UIKit)
@@ -339,6 +347,7 @@ struct OverviewMediumView: View {
     var pick: WidgetWindowPick = .mostUrgent
     var columns: Int = 1
     var quotasPerProvider: WidgetQuotasPerProvider = .twoIfAvailable
+    var usesPhoneRows: Bool = prefersPhoneOverviewRows
 
     /// A row is now three lines tall (title, bar, caption), so one plan per row
     /// gets fewer rows than two per row does.  Both counts stay inside the
@@ -378,7 +387,9 @@ struct OverviewMediumView: View {
                     percentFont: 12,
                     barHeight: 4,
                     spacing: 7,
-                    horizontalSpacing: 12
+                    horizontalSpacing: 12,
+                    usesPhoneRows: usesPhoneRows,
+                    now: entry.date
                 )
 
                 Spacer(minLength: 0)
@@ -395,6 +406,7 @@ struct OverviewLargeView: View {
     var pick: WidgetWindowPick = .mostUrgent
     var columns: Int = 1
     var quotasPerProvider: WidgetQuotasPerProvider = .twoIfAvailable
+    var usesPhoneRows: Bool = prefersPhoneOverviewRows
 
     /// Seven rows one per row, twelve two per row.  The header dropped the app
     /// name for the mark, which is what paid for the extra row.
@@ -444,7 +456,9 @@ struct OverviewLargeView: View {
                     barHeight: 4,
                     spacing: 6,
                     horizontalSpacing: 14,
-                    detailScope: entry.detailLevel == .compact ? nil : entry.detailScope
+                    detailScope: entry.detailLevel == .compact ? nil : entry.detailScope,
+                    usesPhoneRows: usesPhoneRows,
+                    now: entry.date
                 )
 
                 Spacer(minLength: 0)
@@ -943,3 +957,4 @@ struct WidgetPlanDetailView: View {
         }
     }
 }
+

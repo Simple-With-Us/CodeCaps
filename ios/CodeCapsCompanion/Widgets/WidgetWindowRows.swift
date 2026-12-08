@@ -452,6 +452,177 @@ struct PlanDualBarRow: View {
     }
 }
 
+// MARK: - iPhone Overview
+
+/// The phone app's row grammar on Home Screen: identity at leading, one or
+/// two quotas alongside, a percentage pill, and the reset below its bar.
+struct PhoneWidgetPlanRow: View {
+    let platform: WidgetPlatformItem
+    let pick: WidgetWindowPick
+    let quotasPerProvider: WidgetQuotasPerProvider
+    let detailScope: String?
+    let now: Date
+
+    private var title: String {
+        switch platform.providerKey {
+        case "github-copilot": return "Copilot"
+        case "alibaba-token-plan": return "Alibaba"
+        default: return platform.title
+        }
+    }
+
+    private var subtitle: String? {
+        if platform.providerKey == "alibaba-token-plan" { return "Token Plan" }
+        if platform.providerKey == "google-antigravity", !platform.subtitle.isEmpty { return platform.subtitle }
+        return nil
+    }
+
+    /// A fresh usable Extra allowance can coexist with a capped weekly
+    /// allowance. A count-only balance has no percentage but still belongs
+    /// beside the reset; a stale balance must not make a capped plan usable.
+    var confirmedExtra: WidgetWindowItem? {
+        guard quotasPerProvider == .twoIfAvailable,
+              let extra = platform.usableMuseExtra, extra.isFresh(now: now) else { return nil }
+        return extra
+    }
+
+    private func capStatus(_ cap: WidgetWindowItem) -> some View {
+        let countdown = cap.countdown(now: now)
+        return VStack(spacing: 1) {
+            Text(countdown.isEmpty ? "At cap" : "\(cap.cadenceToken) cap resets in \(countdown)")
+                .font(.system(size: 10, weight: .semibold))
+            if let reset = cap.resetAt {
+                Text(reset, format: .dateTime.weekday(.abbreviated).hour().minute())
+                    .font(.system(size: 8)).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1).minimumScaleFactor(0.75)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            HStack(spacing: 4) {
+                ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 11, weight: .semibold))
+                    if let subtitle {
+                        Text(subtitle).font(.system(size: 8)).foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.76)
+            }
+            .frame(width: 90, alignment: .leading)
+            .accessibilityElement(children: .combine)
+
+            if let cap = platform.atCapWindow(now: now) {
+                HStack(alignment: .top, spacing: 6) {
+                    capStatus(cap)
+                    if let extra = confirmedExtra {
+                        PhoneWidgetMeter(window: extra, now: now)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            } else if quotasPerProvider == .twoIfAvailable, let pair = platform.dualWindows(now: now) {
+                HStack(alignment: .top, spacing: 6) {
+                    PhoneWidgetMeter(window: pair.window1, now: now)
+                    PhoneWidgetMeter(window: pair.window2, now: now)
+                }
+                .frame(maxWidth: .infinity)
+            } else if let window = platform.controllingWindow(pick) {
+                HStack(alignment: .top, spacing: 6) {
+                    PhoneWidgetMeter(window: window, now: now)
+                    if let extra = confirmedExtra, extra.isCountOnly, extra.id != window.id {
+                        PhoneWidgetMeter(window: extra, now: now)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                Text("Unavailable").font(.system(size: 10)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
+
+            if let detailScope, platform.hasModelDetails {
+                Button(intent: ShowWidgetPlanDetailIntent(planID: platform.id, overviewKey: detailScope)) {
+                    Image(systemName: "info.circle").font(.system(size: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Details for \(title)")
+            }
+        }
+        .frame(minHeight: 25)
+    }
+}
+
+private struct PhoneWidgetMeter: View {
+    let window: WidgetWindowItem
+    let now: Date
+
+    private var fraction: Double? {
+        guard !window.isMasked, let percent = window.remainingPercent, percent.isFinite else { return nil }
+        return min(1, max(0, percent / 100))
+    }
+
+    private var isCurrent: Bool { window.isFresh(now: now) }
+    private var caption: String { window.isExtraAllowance ? "+" : window.cadenceToken }
+    private var footer: String {
+        if !isCurrent { return window.isExtraAllowance ? "extra · stale" : "stale" }
+        if window.isExtraAllowance { return "extra" }
+        let countdown = window.countdown(now: now)
+        return countdown.isEmpty ? "—" : countdown
+    }
+
+    private var pill: Color {
+        guard let fraction else { return .clear }
+        if let elapsed = window.elapsedFraction(now: now), elapsed > 0, elapsed < 1 {
+            let delta = fraction - (1 - elapsed)
+            if delta >= 0 { return .green.opacity(0.18) }
+            return delta <= -0.20 ? .red.opacity(0.22) : .orange.opacity(0.20)
+        }
+        if fraction >= 0.50 { return .green.opacity(0.14) }
+        return fraction >= 0.20 ? .orange.opacity(0.18) : .red.opacity(0.22)
+    }
+
+    var body: some View {
+        VStack(spacing: 1) {
+            HStack(spacing: 3) {
+                Text(caption)
+                    .font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(width: 18, alignment: .leading)
+                if isCurrent, let fraction {
+                    MiniProgressBar(fraction: fraction,
+                                    color: WidgetPresentation.quotaBarRemainingColor,
+                                    elapsedFraction: window.elapsedFraction(now: now),
+                                    hasReading: true,
+                                    height: 6)
+                    .frame(minWidth: 7)
+                } else {
+                    Spacer(minLength: 0)
+                }
+                Text(window.displayPercent)
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.68)
+                    .padding(.horizontal, 2)
+                    .background(isCurrent ? pill : .clear, in: RoundedRectangle(cornerRadius: 3))
+                    .frame(minWidth: 29, alignment: .trailing)
+            }
+            .frame(height: 15)
+            Text(footer)
+                .font(.system(size: 8, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(window.isExtraAllowance ? "Extra" : caption), \(isCurrent ? "" : "last reading ") \(window.displayPercent), \(footer)")
+    }
+}
+
 // MARK: - Plan Grid
 
 /// The plan list for a widget, honouring one or two plans per row, and
@@ -473,9 +644,19 @@ struct PlanGrid: View {
     var spacing: CGFloat = 8
     var horizontalSpacing: CGFloat = 12
     var detailScope: String? = nil
+    var usesPhoneRows = false
+    var now = Date()
 
     var body: some View {
-        if columns <= 1 {
+        if usesPhoneRows && columns <= 1 {
+            VStack(spacing: 3) {
+                ForEach(platforms) { platform in
+                    if platform.id != platforms.first?.id { Divider().opacity(0.5) }
+                    PhoneWidgetPlanRow(platform: platform, pick: pick, quotasPerProvider: quotasPerProvider,
+                                       detailScope: detailScope, now: now)
+                }
+            }
+        } else if columns <= 1 {
             VStack(spacing: spacing) {
                 ForEach(platforms) { platform in
                     HStack(alignment: .top, spacing: 4) {
@@ -553,3 +734,4 @@ struct PlanGrid: View {
         }
     }
 }
+

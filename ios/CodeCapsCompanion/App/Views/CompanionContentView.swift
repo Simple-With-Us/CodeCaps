@@ -1194,11 +1194,18 @@ public struct CompanionMeterView: View {
         self.isExtraAllowance = isExtraAllowance
     }
 
-    /// A reading the shared freshness rule calls stale is an error, not a
-    /// number:  the meter shows the error in place of the bar and the
-    /// percentage, so an old figure is never presented as current
-    /// (owner 2026-12-01).
-    private var isStaleError: Bool { window.staleReadingCue() != nil }
+    /// Old readings are not provider errors. Show the last measurement as
+    /// historical text, without a current quota bar or a running countdown.
+    private var isStale: Bool { window.staleReadingCue() != nil }
+
+    private var footer: String? {
+        if isStale {
+            return isExtraAllowance ? "extra · stale" : "stale"
+        }
+        if isExtraAllowance { return "extra" }
+        let countdown = window.meterCountdown()
+        return countdown.isEmpty ? nil : countdown
+    }
 
     private var meterPercent: Double? {
         guard !window.isMasked else { return nil }
@@ -1240,11 +1247,11 @@ public struct CompanionMeterView: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .frame(width: 27, alignment: .leading)
-                if isStaleError {
-                    Text("Error")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CompanionTheme.danger)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                if isStale {
+                    Text(meterValue)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(CompanionTheme.supporting)
+                        .frame(maxWidth: .infinity)
                 } else {
                     CompanionUsageBar(
                         remainingPercent: meterPercent,
@@ -1260,14 +1267,9 @@ public struct CompanionMeterView: View {
                         .frame(width: 52, alignment: .center)
                 }
             }
-            if isExtraAllowance {
-                Text("extra")
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(CompanionTheme.supporting)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-            } else if !isStaleError, !window.meterCountdown().isEmpty {
-                Text(window.meterCountdown())
+            .frame(minHeight: 20)
+            if let footer {
+                Text(footer)
                     .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(CompanionTheme.supporting)
                     .multilineTextAlignment(.center)
@@ -1280,7 +1282,7 @@ public struct CompanionMeterView: View {
     }
 
     private var accessibilityText: String {
-        if isStaleError { return "\(caption), error, the reading is stale" }
+        if isStale { return "\(isExtraAllowance ? "Extra" : caption), last reading \(meterValue), stale" }
         if isExtraAllowance { return "Extra, \(meterValue) remaining" }
         return "\(caption), \(meterValue) remaining, resets in \(window.meterCountdown())"
     }
@@ -1373,33 +1375,41 @@ public struct CompanionUsageBar: View {
                     .clipShape(Capsule())
                     .frame(height: height)
                 }
+            }
+            .frame(width: totalWidth, height: geo.size.height)
+            .overlay {
+                // A marker is decoration, never part of the bar's layout.
+                // In particular the untimed Extra bar has the same center.
+                ZStack {
+                    // Pacing marker line (elapsed time fraction)
+                    if safeRemaining != nil, let frac = elapsedFraction, frac.isFinite, frac >= 0, frac <= 1.0, totalWidth > 0 {
+                        // Same placement as the Mac bar: a 1 pt halo, a position that
+                        // stays off the rounded ends, and a halo trimmed to the bar.
+                        let markerWidth: CGFloat = 3.0
+                        let haloPadding: CGFloat = 1.0
+                        let markerHeight: CGFloat = 18
+                        let layout = markerLayout(fraction: CGFloat(frac), totalWidth: totalWidth, markerWidth: markerWidth, haloPadding: haloPadding)
+                        let markerX = layout.center
 
-                // Pacing marker line (elapsed time fraction)
-                if safeRemaining != nil, let frac = elapsedFraction, frac.isFinite, frac >= 0, frac <= 1.0, totalWidth > 0 {
-                    // Same placement as the Mac bar: a 1 pt halo, a position that
-                    // stays off the rounded ends, and a halo trimmed to the bar.
-                    let markerWidth: CGFloat = 3.0
-                    let haloPadding: CGFloat = 1.0
-                    let markerHeight: CGFloat = 18
-                    let layout = markerLayout(fraction: CGFloat(frac), totalWidth: totalWidth, markerWidth: markerWidth, haloPadding: haloPadding)
-                    let markerX = layout.center
+                        // The marker sits shifted up, so more of the line
+                        // rides above the bar than below it (owner 2026-12-01).
+                        let markerY = geo.size.height / 2 - 2.5
 
-                    // The marker sits shifted up, so more of the line
-                    // rides above the bar than below it (owner 2026-12-01).
-                    let markerY = geo.size.height / 2 - 2.5
+                        // Halo
+                        Rectangle()
+                            .fill(pacingMarkerHaloColor)
+                            .frame(width: layout.haloEnd - layout.haloStart, height: markerHeight + haloPadding * 2)
+                            .position(x: (layout.haloStart + layout.haloEnd) / 2, y: markerY)
 
-                    // Halo
-                    Rectangle()
-                        .fill(pacingMarkerHaloColor)
-                        .frame(width: layout.haloEnd - layout.haloStart, height: markerHeight + haloPadding * 2)
-                        .position(x: (layout.haloStart + layout.haloEnd) / 2, y: markerY)
-
-                    // Line
-                    Rectangle()
-                        .fill(pacingMarkerColor)
-                        .frame(width: markerWidth, height: markerHeight)
-                        .position(x: markerX, y: markerY)
+                        // Line
+                        Rectangle()
+                            .fill(pacingMarkerColor)
+                            .frame(width: markerWidth, height: markerHeight)
+                            .position(x: markerX, y: markerY)
+                    }
                 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .frame(height: max(height, 17))
@@ -1580,3 +1590,4 @@ private struct CompanionAlibabaMark: Shape {
         return path
     }
 }
+

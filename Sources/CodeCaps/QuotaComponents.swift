@@ -691,18 +691,23 @@ struct QuotaUsageBar: View {
             let layout = metrics.markerLayout(in: width, barHeight: Double(geometry.size.height),
                                               markerWidth: Double(Self.markerWidth),
                                               haloPadding: Double(Self.haloPadding))
-            ZStack(alignment: .leading) {
-                bar(width: width)
-                if let layout {
-                    let markerHeight = self.markerHeight ?? geometry.size.height + Self.markerOverhang * 2
-                    Rectangle().fill(Theme.pacingMarkerHalo)
-                        .frame(width: CGFloat(layout.haloWidth), height: markerHeight + Self.haloPadding * 2)
-                        .position(x: CGFloat(layout.haloCenter), y: geometry.size.height / 2)
-                    Rectangle().fill(Theme.pacingMarker)
-                        .frame(width: Self.markerWidth, height: markerHeight)
-                        .position(x: CGFloat(layout.center), y: geometry.size.height / 2)
+            bar(width: width)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .overlay {
+                    ZStack {
+                        if let layout {
+                            let markerHeight = self.markerHeight ?? geometry.size.height + Self.markerOverhang * 2
+                            Rectangle().fill(Theme.pacingMarkerHalo)
+                                .frame(width: CGFloat(layout.haloWidth), height: markerHeight + Self.haloPadding * 2)
+                                .position(x: CGFloat(layout.haloCenter), y: geometry.size.height / 2)
+                            Rectangle().fill(Theme.pacingMarker)
+                                .frame(width: Self.markerWidth, height: markerHeight)
+                                .position(x: CGFloat(layout.center), y: geometry.size.height / 2)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-            }
         }
         .frame(height: height)
         .modifier(QuotaUsageBarAccessibility(
@@ -1430,3 +1435,4 @@ struct QuotaRow: View {
         .padding(.vertical, 2)
     }
 }
+

@@ -359,11 +359,60 @@ import AppIntents
   let antiParsed = WidgetPresentation.parseSnapshot(data: try JSONSerialization.data(withJSONObject:["windows":antiPayload]))
   let geminiPlatform = antiParsed.first { $0.id == "antigravity-gemini" }!
   let antiEntry = CodeCapsWidgetEntry(date:Date(), platforms:[geminiPlatform], lastUpdated:Date())
+  // One capped weekly allowance plus a confirmed count-only Extra balance.
+  let extraProbeTime = Date()
+  let cappedWeek = WidgetWindowItem(id: "muse-assist:7d", label: "Weekly", cadence: "7d",
+    remainingPercent: 0, resetAt: extraProbeTime.addingTimeInterval(3600),
+    isExhausted: true, observedAt: extraProbeTime)
+  func cappedMuse(observedAt: Date) -> WidgetPlatformItem {
+    let count = WidgetWindowItem(id: "muse-assist:extra", label: "Additional tokens",
+      cadence: "Other limit", remainingPercent: nil, resetAt: nil,
+      observedAt: observedAt, isExtraAllowance: true, absoluteRemaining: 42)
+    return WidgetPlatformItem(id: "muse-assist", providerKey: "muse-assist", title: "Muse Assist",
+      subtitle: "", remainingPercent: 0, resetAt: cappedWeek.resetAt, windows: [cappedWeek, count])
+  }
+  let atCapFresh = cappedMuse(observedAt: extraProbeTime)
+  let atCapStale = cappedMuse(observedAt: extraProbeTime.addingTimeInterval(-7200))
+  precondition(atCapFresh.atCapWindow(now: extraProbeTime)?.id == cappedWeek.id)
+  precondition(PhoneWidgetPlanRow(platform: atCapFresh, pick: .mostUrgent, quotasPerProvider: .twoIfAvailable,
+                                  detailScope: nil, now: extraProbeTime).confirmedExtra?.displayPercent == "42 left")
+  precondition(PhoneWidgetPlanRow(platform: atCapStale, pick: .mostUrgent, quotasPerProvider: .twoIfAvailable,
+                                  detailScope: nil, now: extraProbeTime).confirmedExtra == nil)
+  let capEntry = CodeCapsWidgetEntry(date: extraProbeTime, platforms: [atCapFresh], lastUpdated: extraProbeTime)
+  let staleCapEntry = CodeCapsWidgetEntry(date: extraProbeTime, platforms: [atCapStale], lastUpdated: extraProbeTime)
+  let capGallery = HStack(alignment: .top) {
+    OverviewMediumView(entry: capEntry, usesPhoneRows: true).frame(width: 338, height: 158)
+    OverviewLargeView(entry: staleCapEntry, usesPhoneRows: true).frame(width: 338, height: 354)
+  }
+  let capRenderer = ImageRenderer(content: capGallery)
+  guard let capImage = capRenderer.cgImage else { fatalError("Count-only Extra render unavailable") }
+  let capBitmap = NSBitmapImageRep(cgImage: capImage)
+  try capBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
+    "\(ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory())/widget-gallery-muse-extra.png"))
+
+  // The untimed Extra and timed weekly track have the same pixel center.
+  let alignedBars = HStack(spacing: 0) {
+   CompanionUsageBar(remainingPercent: 100, elapsedFraction: 0.5, height: 10).frame(width: 100)
+   CompanionUsageBar(remainingPercent: 100, height: 10).frame(width: 100)
+  }.background(.white).environment(\.colorScheme, .light)
+  let alignmentRenderer = ImageRenderer(content: alignedBars)
+  alignmentRenderer.scale = 2
+  guard let alignmentImage = alignmentRenderer.cgImage else { fatalError("Meter alignment render unavailable") }
+  let alignmentBitmap = NSBitmapImageRep(cgImage: alignmentImage)
+  func barRows(at x: Int) -> [Int] {
+   (0..<alignmentBitmap.pixelsHigh).filter { y in
+    guard let color = alignmentBitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+    return color.greenComponent - color.redComponent > 0.10
+   }
+  }
+  let timedRows = barRows(at: 50)
+  precondition(!timedRows.isEmpty && timedRows == barRows(at: 250),
+               "Pace marker changed the vertical position of the usage track")
   for (name,scheme) in [("light",ColorScheme.light),("dark",ColorScheme.dark)] {
    let view=HStack(alignment:.top,spacing:20) {
     VStack {
      Text("Large overview").font(.caption)
-     OverviewLargeView(entry:entry).frame(width:338,height:354)
+     OverviewLargeView(entry:entry, usesPhoneRows:true).frame(width:338,height:354)
     }
     VStack {
      Text("In-widget plan details").font(.caption)
@@ -377,7 +426,7 @@ import AppIntents
    let antiView=HStack(alignment:.top,spacing:20) {
     VStack {
      Text("Large overview (antigravity pool)").font(.caption)
-     OverviewLargeView(entry:antiEntry).frame(width:338,height:354)
+     OverviewLargeView(entry:antiEntry, usesPhoneRows:true).frame(width:338,height:354)
     }
     VStack {
      Text("In-widget plan details (antigravity pool)").font(.caption)
@@ -391,3 +440,4 @@ import AppIntents
   }
  }
 }
+
