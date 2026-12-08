@@ -545,7 +545,7 @@ final class CompanionModelTests: XCTestCase {
         let source = try readCompanionModelSource()
         XCTAssertTrue(source.contains("public func atCapReadingAgeCue(scope: CompanionSourceScope"))
         XCTAssertTrue(
-            source.contains("QuotaFreshnessRule.isReadingRecent(observedAt: reportedAt, now: now)"),
+            source.contains("QuotaFreshnessRule.isReadingRecent(observedAt: window.freshnessObservation(now: now), now: now)"),
             "the cap age cue must use the shared freshness threshold"
         )
     }
@@ -630,7 +630,7 @@ final class CompanionModelTests: XCTestCase {
     func testThePhoneAgesItsReadingsByTheSharedRule() throws {
         let source = try readCompanionModelSource()
         XCTAssertTrue(
-            source.contains("QuotaFreshnessRule.isFresh(observedAt: reportedAt, resetAt: resetAt, now: now)"),
+            source.contains("QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)"),
             "the phone must ask the shared freshness rule, not carry a threshold of its own"
         )
         XCTAssertTrue(
