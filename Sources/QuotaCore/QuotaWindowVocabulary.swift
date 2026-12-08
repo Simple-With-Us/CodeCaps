@@ -777,6 +777,17 @@ public enum QuotaFreshnessRule {
         return age < staleAfter && age >= -maximumFutureSkew
     }
 
+    /// A producer can confirm an unchanged allowance without creating a new sample.
+    /// Keep the measurement for history, identity and alerts; apply this only to age.
+    public static func validConfirmation(
+        _ confirmation: Date?, measuredAt: Date?, resetAt: Date?, now: Date
+    ) -> Date? {
+        guard let confirmation, let measuredAt, confirmation >= measuredAt,
+              confirmation <= now else { return nil }
+        if let resetAt, confirmation >= resetAt { return nil }
+        return confirmation
+    }
+
     /// Whether a window is fresh:  its reading is recent and its period has
     /// not already run out.
     ///
