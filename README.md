@@ -2,9 +2,21 @@
 
 # CodeCaps
 
-A macOS menu bar app for supported AI plan usage and quota windows.  It can share available readings across Macs through a collector you run.
+CodeCaps puts remaining quota and reset times for supported AI plans in the Mac menu bar and on iPhone.  See usage pace, review history, and choose the quotas that matter for your widget.  Mac readers use supported local sign-ins; an optional collector lets connected devices share available readings.
 
 **[Download CodeCaps →](https://codecaps.simplewithus.com/)** · **[Setup & Data Guide](https://codecaps.simplewithus.com/setup.html)** · **[From Simple With Us](https://simplewithus.com/)**
+
+## Screenshots
+
+[CodeCaps product page](https://simplewithus.com/codecaps/) for platform availability and more context.
+
+<img src="https://raw.githubusercontent.com/Simple-With-Us/Simple-With-Us/80606665506490320bd66b50dd3ef053a13632b2/assets/screenshots/codecaps/glance-light.webp" width="760" alt="CodeCaps menu bar view showing supported provider quotas and reset countdowns">
+
+Quotas, reset windows, and pacing in the menu bar view. Reference capture; interface details may have changed.
+
+<img src="https://raw.githubusercontent.com/Simple-With-Us/Simple-With-Us/80606665506490320bd66b50dd3ef053a13632b2/assets/screenshots/codecaps/platform-alert-history.webp" width="760" alt="CodeCaps local quota history graph with a selected runaway usage alert">
+
+CodeCaps local quota history graph with a selected runaway usage alert. Reference capture; interface details may have changed.
 
 ## Why This Exists
 
