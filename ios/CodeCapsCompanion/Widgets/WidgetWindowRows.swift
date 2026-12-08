@@ -477,6 +477,30 @@ struct PhoneWidgetPlanRow: View {
         return nil
     }
 
+    /// A fresh usable Extra allowance can coexist with a capped weekly
+    /// allowance. A count-only balance has no percentage but still belongs
+    /// beside the reset; a stale balance must not make a capped plan usable.
+    var confirmedExtra: WidgetWindowItem? {
+        guard quotasPerProvider == .twoIfAvailable,
+              let extra = platform.usableMuseExtra, extra.isFresh(now: now) else { return nil }
+        return extra
+    }
+
+    private func capStatus(_ cap: WidgetWindowItem) -> some View {
+        let countdown = cap.countdown(now: now)
+        return VStack(spacing: 1) {
+            Text(countdown.isEmpty ? "At cap" : "\(cap.cadenceToken) cap resets in \(countdown)")
+                .font(.system(size: 10, weight: .semibold))
+            if let reset = cap.resetAt {
+                Text(reset, format: .dateTime.weekday(.abbreviated).hour().minute())
+                    .font(.system(size: 8)).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1).minimumScaleFactor(0.75)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
     var body: some View {
         HStack(spacing: 7) {
             HStack(spacing: 4) {
@@ -493,18 +517,14 @@ struct PhoneWidgetPlanRow: View {
             .frame(width: 90, alignment: .leading)
             .accessibilityElement(children: .combine)
 
-            if let cap = platform.atCapWindow(now: now), platform.usableMuseExtra == nil {
-                VStack(spacing: 1) {
-                    Text(cap.countdown(now: now).isEmpty ? "At cap" : "\(cap.cadenceToken) cap resets in \(cap.countdown(now: now))")
-                        .font(.system(size: 10, weight: .semibold))
-                    if let reset = cap.resetAt {
-                        Text(reset, format: .dateTime.weekday(.abbreviated).hour().minute())
-                            .font(.system(size: 8)).foregroundStyle(.secondary)
+            if let cap = platform.atCapWindow(now: now) {
+                HStack(alignment: .top, spacing: 6) {
+                    capStatus(cap)
+                    if let extra = confirmedExtra {
+                        PhoneWidgetMeter(window: extra, now: now)
                     }
                 }
-                .lineLimit(1).minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity)
-                .accessibilityElement(children: .combine)
             } else if quotasPerProvider == .twoIfAvailable, let pair = platform.dualWindows(now: now) {
                 HStack(alignment: .top, spacing: 6) {
                     PhoneWidgetMeter(window: pair.window1, now: now)
@@ -512,7 +532,13 @@ struct PhoneWidgetPlanRow: View {
                 }
                 .frame(maxWidth: .infinity)
             } else if let window = platform.controllingWindow(pick) {
-                PhoneWidgetMeter(window: window, now: now)
+                HStack(alignment: .top, spacing: 6) {
+                    PhoneWidgetMeter(window: window, now: now)
+                    if let extra = confirmedExtra, extra.isCountOnly, extra.id != window.id {
+                        PhoneWidgetMeter(window: extra, now: now)
+                    }
+                }
+                .frame(maxWidth: .infinity)
             } else {
                 Text("Unavailable").font(.system(size: 10)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)

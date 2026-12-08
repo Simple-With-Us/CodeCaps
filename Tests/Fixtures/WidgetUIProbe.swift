@@ -359,6 +359,37 @@ import AppIntents
   let antiParsed = WidgetPresentation.parseSnapshot(data: try JSONSerialization.data(withJSONObject:["windows":antiPayload]))
   let geminiPlatform = antiParsed.first { $0.id == "antigravity-gemini" }!
   let antiEntry = CodeCapsWidgetEntry(date:Date(), platforms:[geminiPlatform], lastUpdated:Date())
+  // One capped weekly allowance plus a confirmed count-only Extra balance.
+  let extraProbeTime = Date()
+  let cappedWeek = WidgetWindowItem(id: "muse-assist:7d", label: "Weekly", cadence: "7d",
+    remainingPercent: 0, resetAt: extraProbeTime.addingTimeInterval(3600),
+    isExhausted: true, observedAt: extraProbeTime)
+  func cappedMuse(observedAt: Date) -> WidgetPlatformItem {
+    let count = WidgetWindowItem(id: "muse-assist:extra", label: "Additional tokens",
+      cadence: "Other limit", remainingPercent: nil, resetAt: nil,
+      observedAt: observedAt, isExtraAllowance: true, absoluteRemaining: 42)
+    return WidgetPlatformItem(id: "muse-assist", providerKey: "muse-assist", title: "Muse Assist",
+      subtitle: "", remainingPercent: 0, resetAt: cappedWeek.resetAt, windows: [cappedWeek, count])
+  }
+  let atCapFresh = cappedMuse(observedAt: extraProbeTime)
+  let atCapStale = cappedMuse(observedAt: extraProbeTime.addingTimeInterval(-7200))
+  precondition(atCapFresh.atCapWindow(now: extraProbeTime)?.id == cappedWeek.id)
+  precondition(PhoneWidgetPlanRow(platform: atCapFresh, pick: .mostUrgent, quotasPerProvider: .twoIfAvailable,
+                                  detailScope: nil, now: extraProbeTime).confirmedExtra?.displayPercent == "42 left")
+  precondition(PhoneWidgetPlanRow(platform: atCapStale, pick: .mostUrgent, quotasPerProvider: .twoIfAvailable,
+                                  detailScope: nil, now: extraProbeTime).confirmedExtra == nil)
+  let capEntry = CodeCapsWidgetEntry(date: extraProbeTime, platforms: [atCapFresh], lastUpdated: extraProbeTime)
+  let staleCapEntry = CodeCapsWidgetEntry(date: extraProbeTime, platforms: [atCapStale], lastUpdated: extraProbeTime)
+  let capGallery = HStack(alignment: .top) {
+    OverviewMediumView(entry: capEntry, usesPhoneRows: true).frame(width: 338, height: 158)
+    OverviewLargeView(entry: staleCapEntry, usesPhoneRows: true).frame(width: 338, height: 354)
+  }
+  let capRenderer = ImageRenderer(content: capGallery)
+  guard let capImage = capRenderer.cgImage else { fatalError("Count-only Extra render unavailable") }
+  let capBitmap = NSBitmapImageRep(cgImage: capImage)
+  try capBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
+    "\(ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory())/widget-gallery-muse-extra.png"))
+
   // The untimed Extra and timed weekly track have the same pixel center.
   let alignedBars = HStack(spacing: 0) {
    CompanionUsageBar(remainingPercent: 100, elapsedFraction: 0.5, height: 10).frame(width: 100)
