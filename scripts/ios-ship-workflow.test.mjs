@@ -422,6 +422,7 @@ test("the fixed marketing version is 0.1.0 and release notes use the owner clock
 test("scheduled gate and key handoff shell tests pass", () => {
   for (const script of [
     "scripts/ios-fleet/test-scheduled-ship-gate.sh",
+    "scripts/ios-fleet/test-sentry-cli-version-guard.sh",
     "scripts/ios-fleet/test-publish-ios-versions.sh",
     "scripts/test-ios-stage-asc-key.sh",
     "scripts/test-ios-load-asc-key.sh",
@@ -464,6 +465,21 @@ test("the iOS lane loads the Sentry API token, not the DSN", () => {
   );
   assert.match(shipScript, /\*:\/\/\*\|\*@\*/);
   assert.match(shipScript, /looks like a DSN, not an API token/);
+});
+
+// Sentry CLI v4 renamed the command to `sentry` and changed commands and
+// flags, so a v4 binary invoked as sentry-cli exits rc=1 at startup.  The
+// ship script's installer fallback used to fetch the latest release
+// (SENTRY_CLI_VERSION=""), which became v4 and failed both the debug-files
+// upload and the Size Analysis build upload for build 202612081345.  The
+// installer now pins 3.4.0, and the script asserts the resolved binary is
+// v3 before either upload runs.
+test("the iOS lane pins sentry-cli 3.4.0 and asserts the resolved major version", () => {
+  assert.match(shipScript, /SENTRY_CLI_VERSION="3\.4\.0"/);
+  assert.doesNotMatch(shipScript, /SENTRY_CLI_VERSION=""/);
+  assert.match(shipScript, /cli_version="\$\(sentry-cli --version/);
+  assert.match(shipScript, /\[\[ "\$cli_version" != 3\.\* \]\]/);
+  assert.match(shipScript, /sentry-cli 3\.x is required/);
 });
 
 // The CodeCaps token slot can hold a DSN -- the fleet's shared value, and

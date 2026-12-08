@@ -776,7 +776,7 @@ upload_sentry_artifacts() {
   fi
   if ! command -v sentry-cli >/dev/null 2>&1; then
     log "sentry: sentry-cli not on PATH; trying official installer"
-    if ! curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION="" bash >"${LOG_DIR}/sentry-cli-install.log" 2>&1; then
+    if ! curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION="3.4.0" bash >"${LOG_DIR}/sentry-cli-install.log" 2>&1; then
       sentry_report_failure "sentry-cli could not be installed, so no dSYM and no Size Analysis build was uploaded; see ${LOG_DIR}/sentry-cli-install.log"
       cat "${LOG_DIR}/sentry-cli-install.log" 2>/dev/null || true
       return 0
@@ -787,7 +787,19 @@ upload_sentry_artifacts() {
     sentry_report_failure "sentry-cli is missing, so no dSYM and no Size Analysis build was uploaded"
     return 0
   fi
-  log "sentry: sentry-cli version: $(sentry-cli --version 2>&1 || printf 'unknown')"
+  # Sentry CLI v4 renamed the command to `sentry` and changed commands and
+  # flags, so a v4 binary invoked as sentry-cli exits rc=1 at startup, before
+  # either upload runs (build 202612081345, 2026-12-08:  the unpinned
+  # installer fetched v4 and both uploads failed in milliseconds).  The
+  # installer above pins 3.4.0 for that reason; assert the resolved binary
+  # really is v3, so a wrong major version fails loudly here instead of
+  # failing both uploads one by one.
+  local cli_version
+  if ! cli_version="$(sentry-cli --version 2>/dev/null | awk '{print $NF}')" || [[ "$cli_version" != 3.* ]]; then
+    sentry_report_failure "sentry-cli 3.x is required (the installer pins 3.4.0) but the resolved binary reports '${cli_version:-no version}', so no dSYM and no Size Analysis build was uploaded"
+    return 0
+  fi
+  log "sentry: sentry-cli version: ${cli_version}"
   local dsn_project projects p
   if ! dsn_project="$(sentry_dsn_project)"; then
     # Without the DSN project the dSYM lands in the app's own project only,
