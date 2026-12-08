@@ -124,11 +124,17 @@ _MAX_RUNTIMES_FOLDED = {name.casefold(): runtime for name, runtime in MAX_RUNTIM
 
 # AFC-626: the 30-minute macOS ship cron is the dropped-tick class named above
 # (FLEET-INFRA-CC / DA / CX), so one miss is routine and a wider margin alone
-# still misses a dropped tick.  Three failed or missed check-ins in a row is a
-# real stop; one ok check-in closes the issue again.
+# still misses a dropped tick.  The 3-miss bar from AFC-626 was measured wrong:
+# GitHub delivers only ~3-4 of this workflow's 48 daily schedule slots (Dec 6,
+# 2026: 1-4 runs/day, every run a success), so routine gaps reach 17
+# consecutive missed check-ins in the last 100 (FLEET-INFRA-EB).  24 is the bar
+# now: a genuinely dead ship cron still pages after 24 missed check-ins (12
+# hours on this 30-minute cron), and one ok check-in closes the issue again.
+# A genuinely failing run still pages immediately through the conclusion-based
+# error event, which this threshold does not touch.
 FLAP_DEBOUNCE_OVERRIDES = {
     "iOS TestFlight ship (GitHub-hosted macOS)": {
-        "failure_issue_threshold": 3,
+        "failure_issue_threshold": 24,
         "recovery_threshold": 1,
     },
 }
