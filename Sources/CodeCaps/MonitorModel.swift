@@ -61,7 +61,10 @@ public enum MenuBarStyle: String, CaseIterable, Identifiable {
         switch self {
         case .symbolOnly: return "Symbol Only"
         case .symbolAndPercent: return "Symbol & Percentage"
-        case .percentOnly: return "Percentage Only"
+        case .percentOnly                // Awaiting-refresh snapshots are exactly the expired-reset
+                // windows wait-to-start detection exists for: their reset
+                // has passed, so freshness is .awaitingRefresh, not .fresh.
+                guard snapshot.isFresh || snapshot.isAwaitingRefresh,: return "Percentage Only"
         }
     }
 }
