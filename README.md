@@ -18,6 +18,10 @@ Quotas, reset windows, and pacing in the menu bar view. Reference capture; inter
 
 CodeCaps local quota history graph with a selected runaway usage alert. Reference capture; interface details may have changed.
 
+<img src="docs/screenshots/ios-fleet-status.webp" width="250" alt="CodeCaps on iPhone showing quota bars and reset times for five providers">
+
+Check provider quotas and reset times from iPhone.  Shown with sample data.
+
 ## Why This Exists
 
 CodeCaps reads available usage and quota windows from supported AI apps and CLIs already signed in on this Mac.  Optional Z.ai coding-plan quota checks use a key saved in this build's Keychain.  Optional push and pull connections can show readings from other configured Macs in one Glance popover.
