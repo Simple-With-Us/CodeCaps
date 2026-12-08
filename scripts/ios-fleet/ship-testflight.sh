@@ -818,6 +818,8 @@ upload_sentry_artifacts() {
       log "sentry: debug-files upload ok for project=${p}"
     else
       sentry_report_failure "sentry debug-files upload failed for project=${p} (rc=${dif_rc}); see ${LOG_DIR}/sentry-debug-files-${p}.log"
+      # The cli log exists only on this runner; print it so the failure is diagnosable from the job log.
+      cat "${LOG_DIR}/sentry-debug-files-${p}.log" 2>/dev/null || true
     fi
     if [[ -z "$dsn_project" || "$p" == "$dsn_project" ]]; then
       # The Size Analysis quota is 100 builds a month on the sponsored plan and
