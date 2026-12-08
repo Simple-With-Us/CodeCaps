@@ -15,6 +15,7 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     public let isExhausted: Bool
     public let isMasked: Bool
     public let observedAt: Date?
+    public let confirmedAt: Date?
     /// True when the window is the extra allowance of another window on the
     /// same plan.  The label cannot answer this:  an extra allowance is
     /// rewritten into the same "Other limit" copy every unknown window gets,
@@ -78,6 +79,7 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
         isExhausted: Bool = false,
         isMasked: Bool = false,
         observedAt: Date? = nil,
+        confirmedAt: Date? = nil,
         barQualifier: String = "",
         isExtraAllowance: Bool = false,
         isSupplementaryVideoQuota: Bool = false,
@@ -96,6 +98,7 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
         self.isExhausted = isExhausted
         self.isMasked = isMasked
         self.observedAt = observedAt
+        self.confirmedAt = confirmedAt
         self.explicitBarQualifier = barQualifier
         self.rawWindowToken = rawWindowToken
         self.wireLabel = wireLabel
@@ -112,7 +115,7 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     /// reading the way the Mac's dashboard and the cap rule do.
     public func isStale(now: Date = Date()) -> Bool {
         guard observedAt != nil else { return false }
-        return !QuotaFreshnessRule.isReadingRecent(observedAt: observedAt, now: now)
+        return !QuotaFreshnessRule.isReadingRecent(observedAt: freshnessObservation(now: now), now: now)
     }
 
     /// Whether this window's reading is recent enough to believe, by the shared
@@ -121,14 +124,19 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     /// A window whose reset has already passed is waiting for a fresh reading,
     /// so its old number says nothing about the plan now.
     public func isFresh(now: Date = Date()) -> Bool {
-        QuotaFreshnessRule.isFresh(observedAt: observedAt, resetAt: resetAt, now: now)
+        QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)
+    }
+
+    fileprivate func freshnessObservation(now: Date) -> Date? {
+        QuotaFreshnessRule.validConfirmation(confirmedAt, measuredAt: observedAt, resetAt: resetAt, now: now)
+            ?? observedAt
     }
 
     /// Whether this window's reading is newer than another's, so the fresher
     /// one wins the place in a row.
     public func isFresher(than other: WidgetWindowItem, now: Date = Date()) -> Bool {
-        let mineFresh = isFresh(now: now)
-        let theirsFresh = other.isFresh(now: now)
+        let mineFresh = QuotaFreshnessRule.isFresh(observedAt: observedAt, resetAt: resetAt, now: now)
+        let theirsFresh = QuotaFreshnessRule.isFresh(observedAt: other.observedAt, resetAt: other.resetAt, now: now)
         if mineFresh != theirsFresh { return mineFresh }
         return (observedAt ?? .distantPast) > (other.observedAt ?? .distantPast)
     }
@@ -709,7 +717,7 @@ public enum WidgetPresentation {
             ? QuotaWindowVocabulary.standardCadence(windowToken: nil, label: window.label, resetAt: window.resetAt)
             : window.cadence
         let countdown = formatCountdown(resetAt: window.resetAt, now: now)
-        if let cue = QuotaStalenessRule.cue(observedAt: window.observedAt,
+        if let cue = QuotaStalenessRule.cue(observedAt: window.freshnessObservation(now: now),
                                            resetAt: window.resetAt,
                                            now: now,
                                            isAtCap: window.isExhausted) {
@@ -771,6 +779,7 @@ public enum WidgetPresentation {
         let resetAt: String?
         let occurredAt: String?
         let reportedAt: String?
+        let confirmedAt: String?
         let via: String?
         let source: String?
         let machine: String?
@@ -796,7 +805,7 @@ public enum WidgetPresentation {
 
         private enum CodingKeys: String, CodingKey {
             case id, provider, providerKey, label, remainingPercent, isExhausted
-            case modelType, modelId, window, resetAt, occurredAt, reportedAt, via, source, machine
+            case modelType, modelId, window, resetAt, occurredAt, reportedAt, confirmedAt, via, source, machine
             case producerInstanceId, remainingUnknown, absoluteRemaining, quotaUnit, plan, planName, planMetadata
             case planDetectedName, planUserName, planUserCostUsd, planUserRenewalDateText
             case planUserSubtitle, planShowCostAndRenewal, planHasMismatch, planUserUpdatedAt
@@ -818,6 +827,7 @@ public enum WidgetPresentation {
             resetAt = try container.decodeIfPresent(String.self, forKey: .resetAt)
             occurredAt = try container.decodeIfPresent(String.self, forKey: .occurredAt)
             reportedAt = try container.decodeIfPresent(String.self, forKey: .reportedAt)
+            confirmedAt = try? container.decodeIfPresent(String.self, forKey: .confirmedAt)
             via = try container.decodeIfPresent(String.self, forKey: .via)
             source = try container.decodeIfPresent(String.self, forKey: .source)
             machine = try container.decodeIfPresent(String.self, forKey: .machine)
@@ -1308,6 +1318,7 @@ public enum WidgetPresentation {
                 isExhausted: exhausted,
                 isMasked: false,
                 observedAt: observed,
+                confirmedAt: providerKey == "muse-assist" ? parseDate(from: w.confirmedAt) : nil,
                 isExtraAllowance: isExtraAllowance,
                 isSupplementaryVideoQuota: isSupplementaryVideo,
                 isModelDetail: isModelDetail,
