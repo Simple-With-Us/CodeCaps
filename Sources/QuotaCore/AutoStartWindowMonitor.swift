@@ -179,7 +179,7 @@ public struct AutoStartWindowMonitor: Sendable {
                 } else if let previous, let prevReset = previous.resetAt {
                     let elapsed = max(0, stamp.timeIntervalSince(previous.observedAt))
                     let moved = resetAt.timeIntervalSince(prevReset)
-                    let sitsAtFullPeriod = abs(resetAt.timeIntervalSince(now) - observation.cadence.periodSeconds) <= Self.tolerance
+                    let sitsAtFullPeriod = abs(resetAt.timeIntervalSince(stamp) - observation.cadence.periodSeconds) <= Self.tolerance
                     let unchangedSlide = elapsed == 0 && prevReset == resetAt && previous.wasSlidingUnused && sitsAtFullPeriod
                     if unchangedSlide || (elapsed > 0 && moved > 0 && sitsAtFullPeriod && abs(moved - elapsed) <= Self.tolerance) {
                         isSliding = true
