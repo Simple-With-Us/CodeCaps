@@ -61,10 +61,7 @@ public enum MenuBarStyle: String, CaseIterable, Identifiable {
         switch self {
         case .symbolOnly: return "Symbol Only"
         case .symbolAndPercent: return "Symbol & Percentage"
-        case .percentOnly                // Awaiting-refresh snapshots are exactly the expired-reset
-                // windows wait-to-start detection exists for: their reset
-                // has passed, so freshness is .awaitingRefresh, not .fresh.
-                guard snapshot.isFresh || snapshot.isAwaitingRefresh,: return "Percentage Only"
+        case .percentOnly: return "Percentage Only"
         }
     }
 }
@@ -1938,7 +1935,10 @@ final class MonitorModel: ObservableObject {
             guard originByProvider[row.providerKey] != .fleet,
                   rowIssue(for: row.providerKey) == nil else { return [] }
             return row.section.windows.compactMap { snapshot -> AutoStartWindowObservation? in
-                guard snapshot.isFresh,
+                // Awaiting-refresh snapshots are exactly the expired-reset
+                // windows wait-to-start detection exists for: their reset
+                // has passed, so freshness is .awaitingRefresh, not .fresh.
+                guard snapshot.isFresh || snapshot.isAwaitingRefresh,
                       !snapshot.window.isSupplementaryVideoQuota,
                       !row.isMasked(snapshot),
                       !disabledSources.contains(snapshot.window.source ?? ""),
