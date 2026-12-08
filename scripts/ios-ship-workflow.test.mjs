@@ -422,6 +422,7 @@ test("the fixed marketing version is 0.1.0 and release notes use the owner clock
 test("scheduled gate and key handoff shell tests pass", () => {
   for (const script of [
     "scripts/ios-fleet/test-scheduled-ship-gate.sh",
+    "scripts/ios-fleet/test-sentry-cli-version-guard.sh",
     "scripts/ios-fleet/test-publish-ios-versions.sh",
     "scripts/test-ios-stage-asc-key.sh",
     "scripts/test-ios-load-asc-key.sh",

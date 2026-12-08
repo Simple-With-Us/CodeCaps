@@ -795,8 +795,7 @@ upload_sentry_artifacts() {
   # really is v3, so a wrong major version fails loudly here instead of
   # failing both uploads one by one.
   local cli_version
-  cli_version="$(sentry-cli --version 2>/dev/null | awk '{print $NF}')"
-  if [[ "$cli_version" != 3.* ]]; then
+  if ! cli_version="$(sentry-cli --version 2>/dev/null | awk '{print $NF}')" || [[ "$cli_version" != 3.* ]]; then
     sentry_report_failure "sentry-cli 3.x is required (the installer pins 3.4.0) but the resolved binary reports '${cli_version:-no version}', so no dSYM and no Size Analysis build was uploaded"
     return 0
   fi

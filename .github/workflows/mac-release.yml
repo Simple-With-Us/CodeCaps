@@ -407,8 +407,7 @@ jobs:
           # commands and flags, so a v4 binary invoked as sentry-cli exits
           # rc=1 at startup.  The installer above pins 3.4.0; assert the
           # resolved binary really is v3 before the upload runs.
-          cli_version="$(sentry-cli --version 2>/dev/null | awk '{print $NF}')"
-          if [[ "$cli_version" != 3.* ]]; then
+          if ! cli_version="$(sentry-cli --version 2>/dev/null | awk '{print $NF}')" || [[ "$cli_version" != 3.* ]]; then
             echo "::error::sentry-cli 3.x is required (the installer pins 3.4.0) but the resolved binary reports '${cli_version:-no version}'; no dSYM was uploaded"
             exit 1
           fi
