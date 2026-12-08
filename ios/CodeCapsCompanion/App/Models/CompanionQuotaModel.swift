@@ -1600,6 +1600,14 @@ public final class CompanionQuotaModel: ObservableObject {
     /// Asks for notification permission and reports whether it was granted.
     @discardableResult
     public func requestNotificationPermission() async -> Bool {
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        // The Home Screen probe launches a disposable simulator app to seed
+        // the widget. A permission sheet can cover SpringBoard when it goes
+        // home; this probe never tests notifications or changes their settings.
+        if ProcessInfo.processInfo.arguments.contains("-CCWidgetProbeTouchGroupContainer") {
+            return false
+        }
+        #endif
         do {
             let granted = try await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound, .badge])
