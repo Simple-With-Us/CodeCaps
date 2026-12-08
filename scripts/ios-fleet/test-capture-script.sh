@@ -45,6 +45,10 @@ pass "no Bash 4 builtin"
 # The script must wait for a drawn frame rather than sleep a fixed number of
 # seconds, which is what captured a blank window.
 grep -q 'wait_for_render' "$CAPTURE" || fail "the capture script no longer waits for a drawn frame"
+# shellcheck disable=SC2016  # the pattern is matched literally, not expanded
+grep -q 'simctl privacy "$udid" revoke notifications' "$CAPTURE" \
+  || fail "the capture script no longer settles notification permission on the simulator before launching"
+pass "notification permission is settled on the simulator before launch"
 grep -q 'screenshot_ink.py' "$CAPTURE" || fail "the capture script no longer measures the frame before keeping it"
 pass "the capture waits for a drawn frame"
 

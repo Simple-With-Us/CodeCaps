@@ -382,6 +382,15 @@ capture_on() {
   log "installing $bundle_id"
   xcrun simctl install "$udid" "$APP_PATH"
 
+  # The companion asks for notification permission on launch, and the system
+  # prompt hangs over the screen while it waits for an answer, so every
+  # capture in the 202612081345 run carried the modal.  Settle the permission
+  # on the simulator before the first launch:  with the grant revoked the
+  # request is already answered and never prompts.  Simulator only, by
+  # construction:  simctl privacy writes to this booted simulator's own
+  # permission store, and the app and real devices are untouched.
+  xcrun simctl privacy "$udid" revoke notifications "$bundle_id" 2>/dev/null || true
+
   container="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
   # The companion reads the App Group container when the build is signed and
   # its own sandbox when it is not, so seed whichever ones exist.
