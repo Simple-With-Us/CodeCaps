@@ -26,6 +26,30 @@ import QuotaCore
 /// condition and require the loader to keep looking.
 final class ProviderMarkResolutionTests: XCTestCase {
 
+    func testVisibleMarkSurvivesEvictionButNotAChangedRequest() throws {
+        let requested = VisibleProviderMark.Key(providerKey: "minimax", iconHint: nil,
+                                                style: .standard, isDark: false,
+                                                generation: 12, customCatalog: 0)
+        let image = try XCTUnwrap(PlatformLogoImage.load(providerKey: "minimax", style: .standard))
+        let visible = VisibleProviderMark(key: requested, image: image)
+        PlatformLogoImage.invalidateCaches()
+        XCTAssertNil(PlatformLogoImage.cachedImage(providerKey: "minimax", style: .standard))
+        XCTAssertTrue(visible.image(matching: requested) === image)
+        let changed = [
+            VisibleProviderMark.Key(providerKey: "anthropic", iconHint: nil, style: .standard,
+                                    isDark: false, generation: 12, customCatalog: 0),
+            VisibleProviderMark.Key(providerKey: "minimax", iconHint: "muse", style: .standard,
+                                    isDark: false, generation: 12, customCatalog: 0),
+            VisibleProviderMark.Key(providerKey: "minimax", iconHint: nil, style: .template,
+                                    isDark: false, generation: 12, customCatalog: 0),
+            VisibleProviderMark.Key(providerKey: "minimax", iconHint: nil, style: .standard,
+                                    isDark: true, generation: 12, customCatalog: 0),
+            VisibleProviderMark.Key(providerKey: "minimax", iconHint: nil, style: .standard,
+                                    isDark: false, generation: 13, customCatalog: 0),
+        ]
+        for key in changed { XCTAssertNil(visible.image(matching: key)) }
+    }
+
     /// A file that exists, is the right size, and decodes to nothing.
     private func writeUndecodableFile(named name: String, in directory: URL) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -128,6 +128,26 @@ public enum CustomMarkMode: String, CaseIterable, Identifiable, Codable, Sendabl
     }
 }
 
+/// Keep one decoded image alive while its row is visible. NSCache may
+/// discard every entry under memory pressure without notifying SwiftUI.
+struct VisibleProviderMark {
+    struct Key: Equatable {
+        let providerKey: String
+        let iconHint: String?
+        let style: MarkStyle
+        let isDark: Bool
+        let generation: UInt64
+        let customCatalog: UInt64
+    }
+
+    let key: Key
+    let image: NSImage
+
+    func image(matching requested: Key) -> NSImage? {
+        requested == key ? image : nil
+    }
+}
+
 /// Displays the provider mark bundled with the menu bar application.
 ///
 /// The provider key is the canonical key used by QuotaCore.  Unknown keys
@@ -145,6 +165,7 @@ public struct PlatformLogo: View {
     /// Bumped when a background load fills the mark cache.  The body only
     /// reads that cache; this is what asks SwiftUI to look again.
     @State private var refreshTick = 0
+    @State private var visibleMark: VisibleProviderMark?
     public let providerKey: String
     /// Server-supplied mark asset hint (from the manifest's `iconHint`).  When
     /// non-nil, `PlatformLogoImage` looks it up first and only falls back to
@@ -206,7 +227,10 @@ public struct PlatformLogo: View {
         let catalog = PlatformLogoImage.markCatalogEpoch
         // Bumped when the background custom-mark directory snapshot changes.
         let customCatalog = PlatformLogoImage.customMarkCatalogEpoch
-        let image = displayedMark(isDark: isDark)
+        let key = VisibleProviderMark.Key(providerKey: providerKey, iconHint: iconHint,
+                                          style: style, isDark: isDark, generation: epoch,
+                                          customCatalog: style == .custom ? customCatalog : 0)
+        let image = displayedMark(key: key)
         Group {
             if let image {
                 if rendersAsTemplate {
@@ -241,10 +265,15 @@ public struct PlatformLogo: View {
                                                    isDark: isDark,
                                                    refreshing: missingMarkRetry > 0)
             guard !Task.isCancelled else { return }
-            if resolved {
-                refreshTick += 1
+            if resolved, let decoded = PlatformLogoImage.cachedImage(
+                providerKey: key.providerKey, iconHint: key.iconHint, style: key.style, isDarkMode: key.isDark
+            ) {
+                visibleMark = VisibleProviderMark(key: key, image: decoded)
                 return
             }
+            // A previously displayed mark for this request is still good
+            // even if the opportunistic shared cache evicted it.
+            if visibleMark?.image(matching: key) != nil { return }
             let delay = PlatformLogoImage.missingMarkRetryDelay(forAttempt: missingMarkRetry)
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled else { return }
@@ -262,12 +291,13 @@ public struct PlatformLogo: View {
 
     /// Memory-only.  `refreshTick` is read so a background load can publish
     /// into this row without the body touching the filesystem.
-    private func displayedMark(isDark: Bool) -> NSImage? {
+    private func displayedMark(key: VisibleProviderMark.Key) -> NSImage? {
         _ = refreshTick
-        return PlatformLogoImage.cachedImage(providerKey: providerKey,
-                                              iconHint: iconHint,
-                                              style: style,
-                                              isDarkMode: isDark)
+        return PlatformLogoImage.cachedImage(providerKey: key.providerKey,
+                                             iconHint: key.iconHint,
+                                             style: key.style,
+                                             isDarkMode: key.isDark)
+            ?? visibleMark?.image(matching: key)
     }
 
     /// `true` when the cache holds a mark after this call.  The load itself
@@ -590,6 +620,9 @@ private static func variantFile(base: String, style: MarkStyle, isDark: Bool) ->
         templateCache.removeAllObjects()
         menuBarCache.removeAllObjects()
         customImageCache.removeAllObjects()
+        // Other surfaces may not observe the specific settings property that
+        // requested this process-wide invalidation.
+        publishMarksResolved()
     }
 
     /// Why the last bundled lookup failed, for the log line the owner reads
