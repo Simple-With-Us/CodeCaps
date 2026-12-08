@@ -778,6 +778,7 @@ upload_sentry_artifacts() {
     log "sentry: sentry-cli not on PATH; trying official installer"
     if ! curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION="" bash >"${LOG_DIR}/sentry-cli-install.log" 2>&1; then
       sentry_report_failure "sentry-cli could not be installed, so no dSYM and no Size Analysis build was uploaded; see ${LOG_DIR}/sentry-cli-install.log"
+      cat "${LOG_DIR}/sentry-cli-install.log" 2>/dev/null || true
       return 0
     fi
     export PATH="${HOME}/.sentry-cli:${PATH}:/opt/homebrew/bin"
@@ -786,6 +787,7 @@ upload_sentry_artifacts() {
     sentry_report_failure "sentry-cli is missing, so no dSYM and no Size Analysis build was uploaded"
     return 0
   fi
+  log "sentry: sentry-cli version: $(sentry-cli --version 2>&1 || printf 'unknown')"
   local dsn_project projects p
   if ! dsn_project="$(sentry_dsn_project)"; then
     # Without the DSN project the dSYM lands in the app's own project only,
@@ -816,6 +818,8 @@ upload_sentry_artifacts() {
       log "sentry: debug-files upload ok for project=${p}"
     else
       sentry_report_failure "sentry debug-files upload failed for project=${p} (rc=${dif_rc}); see ${LOG_DIR}/sentry-debug-files-${p}.log"
+      # The cli log exists only on this runner; print it so the failure is diagnosable from the job log.
+      cat "${LOG_DIR}/sentry-debug-files-${p}.log" 2>/dev/null || true
     fi
     if [[ -z "$dsn_project" || "$p" == "$dsn_project" ]]; then
       # The Size Analysis quota is 100 builds a month on the sponsored plan and
@@ -833,6 +837,7 @@ upload_sentry_artifacts() {
         log "sentry: build upload ok for project=${p}"
       else
         sentry_report_failure "sentry build upload failed for project=${p} (rc=${build_rc}); see ${LOG_DIR}/sentry-build-upload-${p}.log"
+        cat "${LOG_DIR}/sentry-build-upload-${p}.log" 2>/dev/null || true
       fi
     else
       log "sentry: skipping the Size Analysis build upload for project=${p}; the DSN project (${dsn_project}) holds the events and the quota is 100 builds a month"
