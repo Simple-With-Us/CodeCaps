@@ -229,19 +229,19 @@ public struct AutoStartPlatformCommand: Equatable, Sendable {
                 platformKey: platformKey,
                 executableNames: ["claude"],
                 arguments: ["-p", promptText],
-                usesBrowserGuard: false)
+                usesBrowserGuard: true)
         case "openai":
             return AutoStartPlatformCommand(
                 platformKey: platformKey,
                 executableNames: ["codex"],
                 arguments: ["exec", promptText],
-                usesBrowserGuard: false)
+                usesBrowserGuard: true)
         case "minimax":
             return AutoStartPlatformCommand(
                 platformKey: platformKey,
                 executableNames: ["minimax", "mm"],
                 arguments: ["-p", promptText],
-                usesBrowserGuard: false)
+                usesBrowserGuard: true)
         default:
             return nil
         }
