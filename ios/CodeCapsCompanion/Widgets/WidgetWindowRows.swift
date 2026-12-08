@@ -570,6 +570,7 @@ private struct PhoneWidgetMeter: View {
                     MiniProgressBar(fraction: fraction,
                                     color: WidgetPresentation.quotaBarRemainingColor,
                                     elapsedFraction: window.elapsedFraction(now: now),
+                                    hasReading: true,
                                     height: 6)
                     .frame(minWidth: 7)
                 } else {
