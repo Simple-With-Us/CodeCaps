@@ -1615,7 +1615,14 @@ public final class CompanionQuotaModel: ObservableObject {
         // The Home Screen probe launches a disposable simulator app to seed
         // the widget. A permission sheet can cover SpringBoard when it goes
         // home; this probe never tests notifications or changes their settings.
-        if ProcessInfo.processInfo.arguments.contains("-CCWidgetProbeTouchGroupContainer") {
+        // The App Store screenshot harness is in the same position:  the
+        // prompt hangs over the screen while it waits for an answer, and the
+        // permission cannot be settled from outside the app (the simctl
+        // privacy command has no notifications service), so the harness
+        // launches with its own argument through this same guard and the
+        // request is never made.
+        if ProcessInfo.processInfo.arguments.contains("-CCWidgetProbeTouchGroupContainer")
+            || ProcessInfo.processInfo.arguments.contains("-CCMarketingCapture") {
             return false
         }
         #endif

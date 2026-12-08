@@ -382,6 +382,18 @@ capture_on() {
   log "installing $bundle_id"
   xcrun simctl install "$udid" "$APP_PATH"
 
+  # The companion asks for notification permission on launch, and the system
+  # prompt hangs over the screen while it waits for an answer, so every
+  # capture in the 202612081345 run carried the modal.  The permission cannot
+  # be settled from outside the app:  the simctl privacy command has no
+  # notifications service (its help lists none, and the revoke it replaced
+  # failed on a booted simulator behind a silenced error, so it settled
+  # nothing).  The request is instead never made:  every launch below
+  # carries -CCMarketingCapture, and requestNotificationPermission returns
+  # without asking when that argument is present, behind the same DEBUG and
+  # simulator-only guard as the Home Screen probe argument.  Release builds
+  # and real devices never reach the guard, so the shipped app is unchanged.
+
   container="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
   # The companion reads the App Group container when the build is signed and
   # its own sandbox when it is not, so seed whichever ones exist.
@@ -393,17 +405,19 @@ capture_on() {
   # launched before every capture, so no shot is ever the home screen.
   local name
   for name in fleet-status platform-order alarms; do
-    local args=()
+    # Every screen is a marketing capture, so every launch carries the
+    # argument that keeps the notification request from being made.
+    local args=(-CCMarketingCapture)
     # The quota list fills the screen and the settings sheets do not, so each
     # one is measured against a bar that fits the screen it shows.
     local min="$RENDER_MIN_PERCENT"
     case "$name" in
       platform-order)
-        args=(-openSettings -reorderPlatforms)
+        args+=(-openSettings -reorderPlatforms)
         min="$RENDER_MIN_PERCENT_SETTINGS"
         ;;
       alarms)
-        args=(-openSettings -openAlarms)
+        args+=(-openSettings -openAlarms)
         min="$RENDER_MIN_PERCENT_SETTINGS"
         ;;
     esac
@@ -414,9 +428,9 @@ capture_on() {
     if [ -n "$group_container" ]; then
       seed_snapshot "$group_container/quota-windows.json" >/dev/null
     fi
-    # ${args[@]:+...} rather than "${args[@]}": the first capture passes no
-    # arguments, and Bash 3.2 (the runner's system Bash) reads an empty array
-    # under `set -u` as an unbound variable and exits.
+    # ${args[@]:+...} rather than "${args[@]}": Bash 3.2 (the runner's system
+    # Bash) reads an empty array under `set -u` as an unbound variable and
+    # exits, and the guarded form stays safe whatever the array holds.
     xcrun simctl launch --terminate-running-process "$udid" "$bundle_id" \
       ${args[@]:+"${args[@]}"} >/dev/null
 

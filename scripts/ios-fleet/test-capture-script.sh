@@ -45,6 +45,26 @@ pass "no Bash 4 builtin"
 # The script must wait for a drawn frame rather than sleep a fixed number of
 # seconds, which is what captured a blank window.
 grep -q 'wait_for_render' "$CAPTURE" || fail "the capture script no longer waits for a drawn frame"
+# The notification permission cannot be settled from outside the app:  the
+# simctl privacy command has no notifications service, so a revoke call only
+# errors and is ignored.  The capture has to launch with the marketing
+# argument instead, and no simctl privacy call may come back.
+# shellcheck disable=SC2016  # the pattern is matched literally, not expanded
+grep -q -- '-CCMarketingCapture' "$CAPTURE" \
+  || fail "the capture script no longer passes the marketing capture launch argument"
+pass "every capture launch carries the marketing capture argument"
+if grep -q 'xcrun simctl privacy' "$CAPTURE"; then
+  fail "the capture script still calls simctl privacy, which cannot settle the notification permission"
+fi
+pass "no simctl privacy call is left in the capture script"
+# The argument only works because the companion's permission request returns
+# without asking when it is present, behind the DEBUG simulator-only guard.
+# The two halves are one mechanism, so the contract covers both.
+MODEL="$SCRIPT_DIR/../../ios/CodeCapsCompanion/App/Models/CompanionQuotaModel.swift"
+[[ -f "$MODEL" ]] || fail "the companion model is missing at $MODEL"
+grep -q -- '"-CCMarketingCapture"' "$MODEL" \
+  || fail "the companion does not honour the marketing capture argument in its permission request"
+pass "the companion honours the marketing capture argument behind its simulator guard"
 grep -q 'screenshot_ink.py' "$CAPTURE" || fail "the capture script no longer measures the frame before keeping it"
 pass "the capture waits for a drawn frame"
 
@@ -144,4 +164,4 @@ $builds"
 grep -q 'APP_PATH=' "$CAPTURE" || fail "the capture script has no shared app path"
 pass "the app is built once and installed on both simulators"
 
-echo "capture script contract: 13 checks passed"
+echo "capture script contract: 16 checks passed"
