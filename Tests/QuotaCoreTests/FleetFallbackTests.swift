@@ -32,6 +32,23 @@ final class FleetFallbackTests: XCTestCase {
         XCTAssertEqual(result.superseded.map(\.id), ["own"])
     }
 
+    func testLinuxAntigravityStaysInFleetAndDoesNotSupersedeMacQuota() throws {
+        let own = window("own", provider: "google-antigravity",
+                         occurredAt: "2026-12-09T12:00:00Z")
+        var server = window("server", provider: "google-antigravity",
+                            occurredAt: "2026-12-09T12:05:00Z")
+        server.producerInstanceId = "antigravity-linux-hetzner"
+        let result = QuotaLocalScope.fleetFallback(
+            fleet: [server], adopted: [own], localProviders: [])
+        XCTAssertTrue(result.fallback.isEmpty)
+        XCTAssertTrue(result.superseded.isEmpty)
+
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-09T12:06:00Z"))
+        let groups = FleetOrigin.split([server], host: "this-mac-test", now: now)
+        XCTAssertTrue(groups.ownPush.isEmpty)
+        XCTAssertEqual(groups.groups.flatMap(\.windows).map(\.id), ["server"])
+    }
+
     /// The fleet's "7d" and this Mac's "weekly" are the same period, so the
     /// older copy goes with the newer one.
     func testTheSamePeriodIsRecognisedAcrossTokens() {
