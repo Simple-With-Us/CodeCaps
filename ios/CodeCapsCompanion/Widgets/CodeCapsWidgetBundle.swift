@@ -25,8 +25,9 @@ struct CodeCapsOverviewWidget: Widget {
             provider: CodeCapsIntentProvider()
         ) { entry in
             OverviewWidgetEntryView(entry: entry)
+                .modifier(WidgetAppearance(entry: entry))
                 .containerBackground(for: .widget) {
-                    WidgetColors.background
+                    WidgetAppearance.background(for: entry.markStyle)
                 }
         }
         .configurationDisplayName("AI Subscription Overview")
@@ -80,8 +81,9 @@ struct CodeCapsProviderWidget: Widget {
             provider: CodeCapsIntentProvider()
         ) { entry in
             ProviderFocusView(entry: entry)
+                .modifier(WidgetAppearance(entry: entry))
                 .containerBackground(for: .widget) {
-                    WidgetColors.background
+                    WidgetAppearance.background(for: entry.markStyle)
                 }
         }
         .configurationDisplayName("AI Plan Focus")
@@ -103,6 +105,7 @@ struct CodeCapsAccessoryWidget: Widget {
             provider: CodeCapsIntentProvider()
         ) { entry in
             AccessoryView(entry: entry)
+                .modifier(WidgetAppearance(entry: entry))
                 .containerBackground(for: .widget) {
                     Color.clear
                 }

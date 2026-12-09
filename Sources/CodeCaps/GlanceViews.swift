@@ -613,7 +613,7 @@ func runawayNormalizedTitle(providerKey: String, windowId: String, windowLabel: 
         if lowWin.contains("gemini") {
             return "Gemini (\(cadence))"
         } else {
-            return "Antigravity 3rd-Party (\(cadence))"
+            return "Antigravity Third-Party (\(cadence))"
         }
     } else if lowKey.contains("gemini") {
         return "Gemini (\(cadence))"

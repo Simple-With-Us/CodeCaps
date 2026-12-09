@@ -177,8 +177,62 @@ import AppIntents
   try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to:
    URL(fileURLWithPath: "\(ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory())/companion-accessibility.png"))
  }
+ @MainActor static func renderMacLayouts() throws {
+  let macStandard = SelectQuotaIntent()
+  macStandard.headerStyle = .trackedCount
+  let macCompact = SelectQuotaIntent()
+  macCompact.macLayout = .compact
+  macCompact.markStyle = .monochromeDark
+  macCompact.showsLogo = false
+  macCompact.headerStyle = .none
+  let now = Date()
+  func quota(_ id: String, _ cadence: String, _ value: Double, _ interval: TimeInterval) -> WidgetWindowItem {
+   .init(id: id, label: cadence, cadence: cadence, remainingPercent: value,
+         resetAt: now.addingTimeInterval(interval), isExhausted: value == 0, observedAt: now)
+  }
+  func plan(_ id: String, _ title: String, _ windows: [WidgetWindowItem]) -> WidgetPlatformItem {
+   .init(id: id, providerKey: id, title: title, subtitle: "", remainingPercent: windows.first?.remainingPercent,
+         resetAt: windows.first?.resetAt, windows: windows)
+  }
+  let macPlatforms = [
+   plan("minimax", "MiniMax", [quota("mm-5h", "5h", 99, 14_400), quota("mm-7d", "7d", 84, 435_000)]),
+   plan("muse-code", "Muse Code", [quota("mc-7d", "7d", 81, 86_000)]),
+   plan("codex", "Codex", [quota("codex-7d", "7d", 0, 36_780)]),
+   plan("muse-assist", "Muse Assist", [quota("ma-7d", "7d", 30, 54_000),
+    WidgetWindowItem(id: "ma-extra", label: "Extra allowance", cadence: "", remainingPercent: 82, resetAt: nil,
+                     observedAt: now, isExtraAllowance: true)])
+  ]
+  let macStandardEntry = CodeCapsWidgetEntry(date: now, platforms: macPlatforms, lastUpdated: now, configuration: macStandard)
+  let macCompactEntry = CodeCapsWidgetEntry(date: now, platforms: macPlatforms, lastUpdated: now, configuration: macCompact)
+  let futureEntry = CodeCapsWidgetEntry(date: now, platforms: macPlatforms, lastUpdated: now.addingTimeInterval(60))
+  precondition(futureEntry.headerCaption(default: .updatedTime, shown: 3) == nil)
+  precondition(macStandardEntry.headerCaption(default: .none, shown: 0) == "0 of \(macPlatforms.count) Tracked")
+  precondition(macCompactEntry.headerCaption(default: .updatedTime, shown: 3) == nil)
+  for width: CGFloat in [292, 338] {
+   let standard = OverviewMediumView(entry: macStandardEntry, usesPhoneRows: false).frame(width: width, height: 158)
+   precondition(ImageRenderer(content: standard).cgImage != nil)
+  }
+  let macGallery = HStack(alignment: .top, spacing: 12) {
+   OverviewMediumView(entry: macStandardEntry, usesPhoneRows: false).frame(width: 338, height: 158)
+    .background(WidgetAppearance.background(for: macStandardEntry.markStyle))
+   OverviewLargeView(entry: macCompactEntry, usesPhoneRows: false).frame(width: 338, height: 354)
+    .modifier(WidgetAppearance(entry: macCompactEntry))
+    .background(WidgetAppearance.background(for: macCompactEntry.markStyle))
+  }
+  let macRenderer = ImageRenderer(content: macGallery)
+  guard let macImage = macRenderer.cgImage else { fatalError("Mac layouts render unavailable") }
+  try NSBitmapImageRep(cgImage: macImage).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
+    "\(ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory())/widget-gallery-mac-layouts.png"))
+
+  print("PASS: Mac standard and compact widget layouts; header and future timestamp policy")
+ }
  @MainActor static func main() async throws {
   precondition(NSImage(named: NSImage.Name("provider-openai")) != nil, "provider marks must resolve in native fixtures")
+  if ProcessInfo.processInfo.environment["CODECAPS_WIDGET_OVERVIEW_ONLY"] == "1" {
+   try renderMacLayouts()
+   return
+  }
+  try renderMacLayouts()
   try await checkSemantics()
   try renderPhoneRows()
   let now=Date()
