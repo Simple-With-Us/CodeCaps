@@ -2150,7 +2150,7 @@ func glanceRowAllowsExpansion(_ row: DisplaySection, origin: QuotaOrigin) -> Boo
 }
 
 /// The short status a row shows in place of its meters when it has no reading.
-func glanceRowStatusText(issue: String?, hasWindows: Bool) -> String {
+func glanceRowStatusText(issue: String?, hasWindows: Bool, providerKey: String? = nil) -> String {
     if let issue {
         if issue == ClaudeLoginState.idle.issue { return "login idle" }
         if issue == ClaudeLoginState.signedOut.issue { return "Claude Code sign-in needed" }
@@ -2160,6 +2160,7 @@ func glanceRowStatusText(issue: String?, hasWindows: Bool) -> String {
         // needs a sign-in must say so, not "unavailable" (owner, 2026-11-30).
         let lower = issue.lowercased()
         let needsSignIn = lower.contains("sign in") || lower.contains("sign-in")
+        if needsSignIn && providerKey == AntigravityDisplay.providerKey { return "local reader needs sign-in" }
         return needsSignIn ? "not signed in" : "unavailable"
     }
     return hasWindows ? "not signed in" : "no report"
@@ -2258,7 +2259,7 @@ struct GlanceRow: View {
     }
 
     private var statusText: String {
-        glanceRowStatusText(issue: issue, hasWindows: !section.windows.isEmpty)
+        glanceRowStatusText(issue: issue, hasWindows: !section.windows.isEmpty, providerKey: row.providerKey)
     }
 
     /// The plan/cost/renewal detail line for this row, shown under the provider

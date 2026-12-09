@@ -114,7 +114,7 @@ public struct AntigravitySummaryReader: Sendable {
         } catch is CancellationError { return LocalQuotaResult(issues: ["google-antigravity": "Antigravity quota refresh was cancelled."]) }
         catch SummaryError.tooLarge { return LocalQuotaResult(issues: ["google-antigravity": "Antigravity quota response is too large."]) }
         catch SummaryError.signInRequired {
-            return LocalQuotaResult(issues: ["google-antigravity": "Antigravity needs a one-time sign-in for its weekly quota.  Run `agy -p /usage` in a terminal to finish it;  CodeCaps will not open a browser for you."])
+            return LocalQuotaResult(issues: ["google-antigravity": "The local Antigravity quota reader could not use its CLI sign-in.  This check is separate from the desktop app or a remote session.  CodeCaps uses `agy usage --json` and will not open a browser."])
         }
         catch { return LocalQuotaResult(issues: ["google-antigravity": "Antigravity grouped quota is unavailable."]) }
     }
@@ -141,7 +141,7 @@ public struct AntigravitySummaryReader: Sendable {
         "\(homeDirectory.path)/.gbu/bin:\(homeDirectory.path)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     }
 
-    /// Print-mode slash commands return their structured payload under
+    /// The CLI quota command returns its structured payload under
     /// command.data; the language-server RPC returns it under response.
     private static func summaryResponse(_ root: [String: Any]) -> [String: Any] {
         if let command = root["command"] as? [String: Any] {
@@ -186,7 +186,7 @@ public struct AntigravitySummaryReader: Sendable {
                 guard remaining > 0 else { throw SummaryError.unavailable }
                 return min(maximum, remaining)
             }
-            // /usage is handled by the CLI itself: it neither runs an agent
+            // `agy usage --json` (v1.5.22+) neither runs an agent
             // turn nor spends model quota, and uses the CLI's own sign-in.
             // Do not require the interactive CLI or IDE to be running.
             //
@@ -200,10 +200,11 @@ public struct AntigravitySummaryReader: Sendable {
                     let guardResult = try AntigravityBrowserGuard.stubbedPath(base: standardPath(homeDirectory: homeDirectory))
                     defer { guardResult.cleanup() }
                     let outcome = try await BoundedQuotaProcess().runReportingOutcome(
-                        path: path, arguments: ["-p", "/usage", "--output-format", "json"],
+                        path: path, arguments: ["usage", "--json"],
                         home: homeDirectory, timeout: try budget(12), maxBytes: 1_048_576,
                         environment: AntigravityBrowserGuard.environment(path: guardResult.path))
-                    if let root = try? JSONSerialization.jsonObject(with: outcome.stdout) as? [String: Any],
+                    if outcome.exitStatus == 0, !outcome.timedOut,
+                       let root = try? JSONSerialization.jsonObject(with: outcome.stdout) as? [String: Any],
                        let groups = summaryResponse(root)["groups"] as? [[String: Any]], !groups.isEmpty {
                         return outcome.stdout
                     }
@@ -225,7 +226,7 @@ public struct AntigravitySummaryReader: Sendable {
                         signInBackoff.noteUnanswered(now: Date())
                     }
                 } catch is CancellationError { throw CancellationError() }
-                catch { /* An older CLI may not support structured /usage. */ }
+                catch { /* Try the running IDE’s grouped quota endpoint instead. */ }
             }
             // pgrep exits 1 when nothing matched, which is not a failure:
             // there is simply no running Antigravity to ask.  Treating that
