@@ -136,4 +136,52 @@ final class CompanionDashboardTests: XCTestCase {
         XCTAssertEqual(Set(results.compactMap(\.allowance)), Set(["main", "other", "fable"]))
         XCTAssertTrue(results.contains { $0.window == "Fable" })
     }
+    @MainActor
+    func testChartConnectsNamedProducerWithoutJoiningOtherSourcesOrInventingResets() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func window(at offset: TimeInterval, percent: Double, producer: String?) -> CompanionWindowItem {
+            .init(id: "weekly", label: "7-day window", cadence: "7d", remainingPercent: percent,
+                  resetAt: now.addingTimeInterval(3600), reportedAt: now.addingTimeInterval(offset),
+                  normalizedWindowKey: "weekly", producerInstanceId: producer)
+        }
+        func item(_ window: CompanionWindowItem) -> CompanionQuotaItem {
+            .init(id: "muse-assist", providerKey: "muse-assist", title: "Muse Assist",
+                  subtitle: nil, remainingPercent: nil, resetAt: nil, isExhausted: false,
+                  isAlarmEnabled: false, windows: [window])
+        }
+        var history: [CompanionQuotaModel.HistoryPoint] = []
+        for reading in [window(at: -172_800, percent: 75, producer: "server-a"),
+                        window(at: -90_000, percent: 60, producer: "server-b"),
+                        window(at: -86_400, percent: 50, producer: nil),
+                        window(at: 0, percent: 25, producer: "server-a")] {
+            history = CompanionQuotaModel.appendingHistory(for: item(reading), to: history, now: now)
+        }
+        let series = CompanionQuotaModel.historyLineSeries(in: history, providerKey: "muse-assist")
+        XCTAssertEqual(history.count, 4)
+        XCTAssertEqual(series.count, 2)
+        XCTAssertEqual(series[history[0].id], series[history[3].id])
+        XCTAssertNil(series[history[1].id])
+        XCTAssertNil(series[history[2].id])
+        XCTAssertTrue(history.allSatisfy { $0.verifiedSeries == nil })
+        XCTAssertTrue(CompanionQuotaModel.unexpectedResets(in: history).isEmpty)
+    }
+
+    @MainActor
+    func testChartLeavesShortWindowGapsAndResetBoundariesDisconnected() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func point(_ time: TimeInterval, reset: TimeInterval, remaining: Double) -> CompanionQuotaModel.HistoryPoint {
+            .init(date: start.addingTimeInterval(time), remaining: remaining,
+                  resetAt: start.addingTimeInterval(reset), window: "Model",
+                  allowance: "model", feed: "mac", cadenceToken: "5h")
+        }
+        let history = [point(0, reset: 18_000, remaining: 92), point(3600, reset: 18_000, remaining: 85),
+                       point(14_400, reset: 18_000, remaining: 80), point(18_000, reset: 36_000, remaining: 75),
+                       point(19_800, reset: 36_000, remaining: 70)]
+        let series = CompanionQuotaModel.historyLineSeries(in: history, providerKey: "test")
+        XCTAssertEqual(series.count, 4)
+        XCTAssertEqual(series[history[0].id], series[history[1].id])
+        XCTAssertNil(series[history[2].id])
+        XCTAssertNotEqual(series[history[1].id], series[history[3].id])
+        XCTAssertEqual(series[history[3].id], series[history[4].id])
+    }
 }

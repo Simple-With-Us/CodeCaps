@@ -355,6 +355,7 @@ public struct CompanionContentView: View {
     private func platformDetails(_ item: CompanionQuotaItem) -> some View {
         let history = model.usageHistory[item.id] ?? []
         let resets = CompanionQuotaModel.unexpectedResets(in: history)
+        let lineSeries = CompanionQuotaModel.historyLineSeries(in: history, providerKey: item.providerKey)
         return NavigationStack {
             List {
                 Section("Usage History") {
@@ -362,10 +363,11 @@ public struct CompanionContentView: View {
                         Text("History starts with readings saved on this device.").foregroundStyle(.secondary)
                     } else {
                         Chart(history) { point in
-                            if point.verifiedSeries != nil {
+                            if let series = lineSeries[point.id] {
                                 LineMark(x: .value("Reading", point.date),
                                          y: .value("Remaining", point.remaining),
-                                         series: .value("Series", point.chartSeries))
+                                         series: .value("Series", series))
+                                    .lineStyle(StrokeStyle(lineWidth: 2))
                                     .foregroundStyle(by: .value("Window", point.legendLabel))
                             }
                             PointMark(x: .value("Reading", point.date),

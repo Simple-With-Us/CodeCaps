@@ -29,7 +29,7 @@ struct UsageHistoryView: View {
     @ObservedObject var model: MonitorModel
     @ObservedObject var state: ConsoleState
     let row: DisplaySection
-    @State private var span: HistorySpan = .day
+    @State private var span: HistorySpan = .week
     @State private var samples: [AnomalyDetector.Sample] = []
 
     init(model: MonitorModel, state: ConsoleState, row: DisplaySection) {
@@ -68,10 +68,15 @@ struct UsageHistoryView: View {
             labels[snapshot.window.id] = (labelCounts[label] ?? 0) > 1
                 ? "\(label) · \(snapshot.window.source ?? "window") \(index + 1)" : label
         }
+        let windowsByID = Dictionary(primaryWindows.map { ($0.window.id, $0.window) },
+                                     uniquingKeysWith: { first, _ in first })
         let byWindow = Dictionary(grouping: relevantSamples, by: \.windowId)
         return byWindow.keys.sorted().flatMap { windowId in
+            let window = windowsByID[windowId]
+            let maxGap = ResetAlarmCadence.chartGapLimit(token: window?.window, label: window?.label ?? "",
+                                                        providerKey: row.providerKey)
             let segments = AnomalyDetector.historySegments(samples: byWindow[windowId] ?? [], now: now,
-                                                           maxGap: 45 * 60)
+                                                           maxGap: maxGap)
             return segments.enumerated().flatMap { segmentIndex, segment in
                 let sorted = segment.sorted { $0.observedAt < $1.observedAt }
                 let earlier = segmentIndex == 0 ? nil : segments[segmentIndex - 1].last
@@ -306,6 +311,7 @@ struct UsageHistoryView: View {
                                  series: .value("Segment", point.series))
                             .foregroundStyle(by: .value("Window", point.windowLabel))
                             .interpolationMethod(.linear)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
                             .accessibilityLabel("\(point.windowLabel), \(Int(point.remainingPercent.rounded())) percent remaining at \(point.observedAt.formatted())")
                         if point.isVendorReset {
                             PointMark(x: .value("Time", point.observedAt),

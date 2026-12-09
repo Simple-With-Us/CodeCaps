@@ -566,4 +566,18 @@ final class PlanChangeDetectionTests: XCTestCase {
         XCTAssertEqual(changes[0].changedAt?.timeIntervalSince1970 ?? 0,
                        now.addingTimeInterval(-1_800).timeIntervalSince1970, accuracy: 1)
     }
+    func testHistoryChartCanConnectSparseWeeklyObservationsWithoutChangingAnomalySegmentation() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reset = now.addingTimeInterval(86_400)
+        let samples: [AnomalyDetector.Sample] = [
+            .init(providerKey: "test", windowId: "weekly", observedAt: now.addingTimeInterval(-172_800),
+                  remainingPercent: 72, accountKey: "same", resetAt: reset),
+            .init(providerKey: "test", windowId: "weekly", observedAt: now,
+                  remainingPercent: 49, accountKey: "same", resetAt: reset),
+        ]
+        let gap = ResetAlarmCadence.chartGapLimit(token: "7d", label: "Weekly", providerKey: "test")
+        XCTAssertEqual(AnomalyDetector.historySegments(samples: samples, now: now).count, 2)
+        XCTAssertEqual(AnomalyDetector.historySegments(samples: samples, now: now, maxGap: gap).map(\.count), [2])
+        XCTAssertEqual(ResetAlarmCadence.chartGapLimit(token: "5h", label: ""), 9_000)
+    }
 }

@@ -1134,6 +1134,10 @@ public final class CompanionQuotaModel: ObservableObject {
         public let window: String
         let allowance: String?
         let feed: String?
+        // Some attributed fleet collectors use durable names instead of UUIDs.
+        // Keep these graph-only: reset inference retains its prior UUID policy.
+        let namedProducerFeed: String?
+        let cadenceToken: String?
         private var dateKey: String { String(date.timeIntervalSinceReferenceDate) }
 
         // Unknown-source observations (including previously saved history)
@@ -1143,17 +1147,25 @@ public final class CompanionQuotaModel: ObservableObject {
             return "\(allowance.utf8.count):\(allowance)\(feed)"
         }
         var chartSeries: String { verifiedSeries ?? "isolated:\(id)" }
-        public var id: String { "\(verifiedSeries ?? allowance ?? window):\(dateKey)" }
+        var chartContinuitySeries: String? {
+            if let verifiedSeries { return verifiedSeries }
+            guard let allowance, let namedProducerFeed else { return nil }
+            return "named:\(allowance.utf8.count):\(allowance)\(namedProducerFeed)"
+        }
+        public var id: String { "\(chartContinuitySeries ?? allowance ?? window):\(dateKey)" }
         var legendLabel: String { window }
 
         init(date: Date, remaining: Double, resetAt: Date?, window: String,
-             allowance: String? = nil, feed: String? = nil) {
+             allowance: String? = nil, feed: String? = nil, namedProducerFeed: String? = nil,
+             cadenceToken: String? = nil) {
             self.date = date
             self.remaining = remaining
             self.resetAt = resetAt
             self.window = window
             self.allowance = allowance
             self.feed = feed
+            self.namedProducerFeed = namedProducerFeed
+            self.cadenceToken = cadenceToken
         }
     }
 
@@ -1244,8 +1256,10 @@ public final class CompanionQuotaModel: ObservableObject {
         let cutoff = now.addingTimeInterval(-30 * 86_400)
         var points = old.filter { $0.date >= cutoff }
         var existing = Set(points.map(\.id))
-        var latest = Dictionary(grouping: points.filter { $0.verifiedSeries != nil }, by: \.chartSeries)
-            .compactMapValues { $0.max { $0.date < $1.date } }
+        var latest = Dictionary(grouping: points.compactMap { point in
+            point.chartContinuitySeries.map { ($0, point) }
+        }, by: { $0.0 })
+            .compactMapValues { $0.map { $0.1 }.max { $0.date < $1.date } }
         // Take actual observations rather than whichever source won the card.
         // Submodel limits are readings in their own right, not card fillers.
         let incoming = (item.windows + item.duplicateWindows).sorted {
@@ -1263,19 +1277,60 @@ public final class CompanionQuotaModel: ObservableObject {
                 let route = window.via ?? window.source ?? ""
                 return "\($0.uuidString.lowercased()):\(route):\(window.id)"
             }
+            let namedProducerFeed = window.producerInstanceId.flatMap { raw -> String? in
+                guard feed == nil, !raw.isEmpty, raw == raw.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                    return nil
+                }
+                // Use explicit producer identity, never an inferred machine
+                // or label. Length-prefix arbitrary components to avoid collisions.
+                let route = window.via ?? window.source ?? ""
+                return "\(raw.utf8.count):\(raw)\(route.utf8.count):\(route)\(window.id)"
+            }
             let point = HistoryPoint(date: date, remaining: min(100, max(0, percent)), resetAt: window.resetAt,
                                      window: window.subModelName ?? window.label,
-                                     allowance: window.normalizedWindowKey, feed: feed)
-            if let series = point.verifiedSeries, let previous = latest[series] {
+                                     allowance: window.normalizedWindowKey, feed: feed, namedProducerFeed: namedProducerFeed,
+                                     cadenceToken: window.rawWindowToken ?? window.cadence)
+            if let series = point.chartContinuitySeries, let previous = latest[series] {
                 guard date > previous.date else { continue }
                 if point.remaining == previous.remaining, point.resetAt == previous.resetAt,
                    date.timeIntervalSince(previous.date) < 900 { continue }
             }
             guard existing.insert(point.id).inserted else { continue }
-            if let series = point.verifiedSeries { latest[series] = point }
+            if let series = point.chartContinuitySeries { latest[series] = point }
             points.append(point)
         }
         return Array(points.sorted { $0.date < $1.date }.suffix(512))
+    }
+
+    static func historyLineSeries(in points: [HistoryPoint], providerKey: String) -> [String: String] {
+        let entries = points.compactMap { point in point.chartContinuitySeries.map { ($0, point) } }
+        var result: [String: String] = [:]
+        for (series, group) in Dictionary(grouping: entries, by: { $0.0 }) {
+            let ordered = group.map { $0.1 }.sorted { $0.date < $1.date }
+            var segment = 0
+            var segmentIDs: [String] = []
+            func finishSegment() {
+                guard segmentIDs.count >= 2 else { return }
+                for id in segmentIDs { result[id] = "\(series.utf8.count):\(series):\(segment)" }
+            }
+            var previous: HistoryPoint?
+            for point in ordered {
+                let maxGap = ResetAlarmCadence.chartGapLimit(token: point.cadenceToken, label: point.window,
+                                                            providerKey: providerKey)
+                if let before = previous,
+                   point.date.timeIntervalSince(before.date) > maxGap
+                   || point.remaining > before.remaining
+                   || (before.resetAt.map { $0 > before.date && $0 <= point.date } ?? false) {
+                    finishSegment()
+                    segment += 1
+                    segmentIDs.removeAll()
+                }
+                segmentIDs.append(point.id)
+                previous = point
+            }
+            finishSegment()
+        }
+        return result
     }
 
     public static func unexpectedResets(in points: [HistoryPoint]) -> [HistoryPoint] {

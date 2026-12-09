@@ -108,6 +108,16 @@ public enum ResetAlarmCadence {
         }
     }
 
+    /// Display only: sparse observations often arrive hours apart, especially
+    /// for weekly and supplemental quotas.  Never extend anomaly/reset lookbacks.
+    public static func chartGapLimit(token: String?, label: String, providerKey: String? = nil) -> TimeInterval {
+        let hours: TimeInterval = 3_600
+        guard let period = resolve(token: token, label: label, providerKey: providerKey) else {
+            return 72 * hours
+        }
+        return min(72 * hours, max(45 * 60, seconds(for: period) / 2))
+    }
+
     /// When a period that ends at `end` began.  A monthly period is one
     /// calendar month before the reset, so a reset on Mar 31 starts on Feb 28
     /// and a reset on Mar 1 starts on Feb 1.
