@@ -2366,7 +2366,19 @@ public final class CompanionQuotaModel: ObservableObject {
             newItems.append(item)
         }
 
-        // Consolidate Antigravity into two pools: Gemini and Third-Party
+        // Select a single producer before constructing either pool, so the
+        // meters, plan information and details cannot span Mac and server.
+        let antigravityReadings = antigravityWindows.map {
+            QuotaCardProjection.Reading(id: $0.id, providerKey: "google-antigravity", label: $0.label,
+                window: $0.window, modelId: $0.modelId, modelType: $0.modelType,
+                remainingPercent: $0.remainingUnknown == true ? nil : $0.remainingPercent,
+                absoluteRemaining: $0.absoluteRemaining,
+                resetAt: CompanionDateFormatter.date(from: $0.resetAt), reportedAt: Self.reportedAt(from: $0),
+                source: $0.source, via: $0.via)
+        }
+        let scope = QuotaCardProjection.antigravityScopeIndices(
+            in: antigravityReadings, producerIds: antigravityWindows.map(\.producerInstanceId))
+        antigravityWindows = scope.map { antigravityWindows[$0] }
         if !antigravityWindows.isEmpty {
             let geminiWindows = antigravityWindows.filter {
                 let s = ($0.id + " " + $0.label + " " + ($0.modelType ?? "") + " " + ($0.modelId ?? "")).lowercased()

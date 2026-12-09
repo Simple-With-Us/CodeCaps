@@ -82,6 +82,32 @@ final class QuotaCardProjectionTests: XCTestCase {
         XCTAssertEqual([rows[1], rows[2]].compactMap(\.remainingPercent).min(), 1)
     }
 
+    func testMixedAntigravitySourcesDoNotCompleteOneAnothersMeters() {
+        let rows = [row("mac-gemini", "google-antigravity", "5h", 22),
+                    row("linux-gemini", "google-antigravity", "weekly", 75, age: 20)]
+        let sourceIds = ["mac-install", "antigravity-linux-hetzner"]
+        let indices = QuotaCardProjection.antigravityScopeIndices(in: rows, producerIds: sourceIds, now: now)
+        let scoped = indices.map { rows[$0] }
+        XCTAssertEqual(scoped.map(\.id), ["mac-gemini"])
+        XCTAssertEqual(QuotaCardProjection.selectedPoolIndices(in: scoped, poolKey: "gemini", now: now), [0])
+    }
+
+    func testServerOnlyAntigravityKeepsBothWindowsInEachPool() {
+        let provider = "google-antigravity"
+        let rows = [row("gemini-short", provider, "5h", 22),
+                    row("gemini-weekly", provider, "weekly", 75),
+                    row("third-party-short", provider, "5h", 58),
+                    row("third-party-weekly", provider, "weekly", 86)]
+        let server = "antigravity-linux-hetzner"
+        XCTAssertEqual(QuotaCardProjection.antigravityScopeIndices(
+            in: rows, producerIds: [server, server, server, server], now: now), [0, 1, 2, 3])
+        let mac = row("mac-only-5h", provider, "5h", 91, label: "Gemini", age: -5)
+        XCTAssertEqual(QuotaCardProjection.antigravityScopeIndices(
+            in: rows + [mac], producerIds: [server, server, server, server, "mac-install"], now: now), [0, 1, 2, 3])
+        XCTAssertEqual(QuotaCardProjection.selectedPoolIndices(in: Array(rows.prefix(2)), poolKey: "gemini", now: now), [0, 1])
+        XCTAssertEqual(QuotaCardProjection.selectedPoolIndices(in: Array(rows.suffix(2)), poolKey: "third-party", now: now), [0, 1])
+    }
+
     func testEqualTimePoolObservationsUseLowerReadingWithoutAveraging() {
         let rows = [row("a", "google-antigravity", "7d", 63), row("b", "google-antigravity", "7d", 7)]
         XCTAssertEqual(QuotaCardProjection.selectedPoolIndices(in: rows, poolKey: "gemini", now: now), [1])
