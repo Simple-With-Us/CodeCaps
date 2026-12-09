@@ -497,6 +497,15 @@ public struct CompanionQuotaItem: Identifiable, Codable, Equatable {
         let key = providerKey.lowercased()
         if key.contains("alibaba"), key.contains("token") { return "Token Plan" }
         if key.contains("alibaba"), key.contains("coding") { return "Coding Plan" }
+        // Older saved rows replaced the pool name with its exhaustion status.
+        // The reset message already communicates that status separately.
+        if key == "google-antigravity" {
+            switch id {
+            case "antigravity:gemini": return "Gemini"
+            case "antigravity:third-party": return "Third-Party"
+            default: break
+            }
+        }
         return subtitle
     }
 
@@ -1366,6 +1375,11 @@ public final class CompanionQuotaModel: ObservableObject {
         return [0, 30, 60, 300].contains(saved) ? saved : 60
     }() {
         didSet { UserDefaults.standard.set(foregroundRefreshSeconds, forKey: "companionForegroundRefreshSeconds") }
+    }
+    /// This device's Your Plans display preference; the widget has its own setting.
+    @Published public var showsPlatformNames: Bool =
+        UserDefaults.standard.object(forKey: "companionShowsPlatformNames") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showsPlatformNames, forKey: "companionShowsPlatformNames") }
     }
     /// True when at least one real reading has been parsed.
     @Published public var hasDataSource = false
@@ -2934,7 +2948,6 @@ public final class CompanionQuotaModel: ObservableObject {
                                         providerSaysExhausted: weeklyWin?.isExhausted ?? false)
 
         let isExhausted: Bool
-        let subtitle: String
 
         // The headline reads the fresh windows, the way the Mac's dashboard row
         // does, and falls back to the last known reading when nothing is
@@ -2947,10 +2960,8 @@ public final class CompanionQuotaModel: ObservableObject {
 
         if weeklyExhausted && weeklyWin != nil {
             isExhausted = true
-            subtitle = "\(QuotaWindowVocabulary.sevenDay) limit exhausted"
         } else {
             isExhausted = QuotaCapRule.isAtCap(remainingPercent: freshPercents.min())
-            subtitle = defaultSubtitle
         }
 
         // Collapse the pool's observations into one row per period.
@@ -2982,7 +2993,7 @@ public final class CompanionQuotaModel: ObservableObject {
             id: itemId,
             providerKey: "google-antigravity",
             title: title,
-            subtitle: subtitle,
+            subtitle: defaultSubtitle,
             remainingPercent: childWindows.filter { !$0.isMasked }.compactMap(\.remainingPercent).min(),
             resetAt: nearestReset,
             isExhausted: isExhausted,

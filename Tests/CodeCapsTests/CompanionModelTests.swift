@@ -533,21 +533,15 @@ final class CompanionModelTests: XCTestCase {
         )
     }
 
-    /// QA pixel review 2026-11-06: a fully-at-cap card hides the meters and
-    /// their stale cue, so an old cap reading carried no age anywhere.  The
-    /// cap line must date the reading.
-    func testTheCompanionCardDatesAnOldCapReading() throws {
+    func testQuotaOverviewShowsResetTimesAndKeepsReadingTimesInDetails() throws {
         let view = try readCompanionContentViewSource()
-        XCTAssertTrue(
-            view.contains("item.atCapReadingAgeCue(scope: .allSources)"),
-            "the at-cap layout must render the reading's age when it is old"
-        )
-        let source = try readCompanionModelSource()
-        XCTAssertTrue(source.contains("public func atCapReadingAgeCue(scope: CompanionSourceScope"))
-        XCTAssertTrue(
-            source.contains("QuotaFreshnessRule.isReadingRecent(observedAt: window.freshnessObservation(now: now), now: now)"),
-            "the cap age cue must use the shared freshness threshold"
-        )
+        let quotaRow = try XCTUnwrap(view.range(of: "public struct CompanionQuotaRow: View"))
+        let overview = view[quotaRow.lowerBound...]
+        XCTAssertTrue(overview.contains("item.atCapResetExactTime(scope: .allSources)"))
+        XCTAssertFalse(overview.contains("atCapReadingAgeCue"))
+        XCTAssertFalse(overview.contains("Last reading"))
+        XCTAssertTrue(view[..<quotaRow.lowerBound].contains("Last reading \\("))
+        XCTAssertTrue(view[..<quotaRow.lowerBound].contains(#"Section("Latest Readings")"#))
     }
 
     /// QA 2026-11-06, verified against the real wire capture:  the codecaps
@@ -1024,8 +1018,8 @@ final class CompanionModelTests: XCTestCase {
         )
         let content = try readCompanionContentViewSource()
         XCTAssertTrue(
-            content.contains("Text(win.caption)"),
-            "window rows must lead with the model-aware caption, not the bare cadence"
+            content.contains("expandedMeter(window)") && content.contains("let label = window.subModelName"),
+            "expanded rows must name Fable separately from the compact cadence token"
         )
     }
 
@@ -1041,9 +1035,20 @@ final class CompanionModelTests: XCTestCase {
             "a card whose windows all ended must say so instead of drawing nothing"
         )
         XCTAssertTrue(
-            content.contains("UpdatedStamp.label(lastReading)"),
-            "the stale line says when the provider was last heard from, never the expired figure"
+            content.contains("if item.deadCopyObservedAt != nil"),
+            "the overview must show a waiting state without printing the stale timestamp"
         )
+    }
+
+    func testPhoneLogoOnlyPreferenceAndThirdPartyNameArePresentationOnly() throws {
+        let source = try readCompanionModelSource()
+        let view = try readCompanionContentViewSource()
+        XCTAssertTrue(source.contains(#"case "antigravity:third-party": return "Third-Party""#))
+        XCTAssertTrue(source.contains("public var showsPlatformNames: Bool"))
+        XCTAssertTrue(source.contains("as? Bool ?? true"))
+        XCTAssertTrue(view.contains("showsPlatformName: model.showsPlatformNames"))
+        XCTAssertTrue(view.contains("showsPlatformName ? identityWidth : 24"))
+        XCTAssertTrue(view.contains("Toggle(\"Show Platform Names\""))
     }
 
     func testReorderRowShowsPoolSubtitleWhenTitleIsShared() throws {
