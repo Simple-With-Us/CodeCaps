@@ -24,14 +24,17 @@ import AppKit
 /// reserved gap, so a missing mark never indents the content below it.
 struct CodeCapsMarkView: View {
     var size: CGFloat = 14
+    @Environment(\.codeCapsWidgetShowsLogo) private var showsLogo
 
     private static let assetName = "codecaps-mark"
 
     var body: some View {
         Group {
-            if let image = bundledImage() {
+            if showsLogo, let image = bundledImage() {
                 image
+                    .renderingMode(.template)
                     .resizable()
+                    .foregroundStyle(.primary)
                     .scaledToFit()
                     .frame(width: size, height: size)
             }
@@ -141,6 +144,22 @@ struct PlanAtCapRow: View {
     static let label = "At Cap"
 
     var body: some View {
+        #if os(macOS)
+        HStack(spacing: 5) {
+            if showMark {
+                ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: markSize)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(platform.title).font(.system(size: titleFont, weight: .semibold)).lineLimit(1)
+                Text(WidgetPresentation.capCountdownText(window: window, now: Date()))
+                    .font(.system(size: captionFont, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        #else
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 if showMark {
@@ -172,6 +191,7 @@ struct PlanAtCapRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(platform.title): at cap. \(window.resetCaption())")
+        #endif
     }
 }
 
@@ -196,6 +216,8 @@ struct WidgetMeterRow: View {
     /// The small widget also hides the duration token (5h, 7d); it names the
     /// windows in the tapped detail instead (owner 2026-11-09).
     var showsCadenceToken: Bool = true
+    var alignMacColumns = false
+    var timestamp = Date()
 
     private var percent: Double? { window?.remainingPercent ?? fallbackPercent }
 
@@ -208,23 +230,34 @@ struct WidgetMeterRow: View {
         return max(0.0, min(1.0, pct / 100.0))
     }
 
-    private var countdown: String { window?.countdown() ?? fallbackCountdown }
+    private var countdown: String {
+        if window?.isExtraAllowance == true {
+            return alignMacColumns && window?.isFresh(now: timestamp) == false ? "stale" : "extra"
+        }
+        if alignMacColumns && !isFresh { return "stale" }
+        let text = window?.countdown(now: timestamp) ?? fallbackCountdown
+        return alignMacColumns ? text.replacingOccurrences(of: " ", with: "\u{202F}") : text
+    }
+
+    private var isFresh: Bool { !alignMacColumns || window?.isFresh(now: timestamp) != false }
+    @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
 
     var body: some View {
         HStack(spacing: 5) {
             if showsCadenceToken {
-                Text(window?.cadenceToken ?? "")
+                Text(window?.isExtraAllowance == true ? "+" : (window?.cadenceToken ?? ""))
                     .font(.system(size: captionFont, weight: .semibold))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
-                    .fixedSize()
+                    .frame(width: alignMacColumns ? 20 : nil, alignment: .leading)
+                    .minimumScaleFactor(0.8)
             }
             if window?.isCountOnly != true {
                 MiniProgressBar(
                     fraction: fraction,
                     color: WidgetPresentation.quotaBarRemainingColor,
-                    elapsedFraction: window?.elapsedFraction(),
-                    hasReading: !(window?.isMasked ?? isMasked) && percent?.isFinite == true,
+                    elapsedFraction: window?.elapsedFraction(now: timestamp),
+                    hasReading: isFresh && !(window?.isMasked ?? isMasked) && percent?.isFinite == true,
                     height: barHeight
                 )
                 .frame(maxWidth: .infinity)
@@ -233,17 +266,20 @@ struct WidgetMeterRow: View {
             }
             Text(window?.displayPercent ?? WidgetPresentation.displayPercent(percent: percent, isMasked: isMasked))
                 .font(.system(size: percentFont, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundColor(statusColor)
+                .foregroundColor(isFresh ? (markStyle == .brand ? statusColor : .primary) : .secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(minWidth: percentSlotWidth, alignment: .trailing)
+                .frame(width: alignMacColumns ? percentSlotWidth : nil, alignment: .trailing)
+                .frame(minWidth: alignMacColumns ? nil : percentSlotWidth, alignment: .trailing)
             if showsCountdown {
                 Text(countdown)
-                    .font(.system(size: max(6, captionFont - 0.5), weight: .medium, design: .monospaced))
+                    .font(.system(size: max(6, captionFont - 0.5), weight: .medium,
+                                  design: alignMacColumns ? .default : .monospaced).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                    .frame(minWidth: countdown.isEmpty ? 0 : countdownSlotWidth, alignment: .trailing)
+                    .frame(width: alignMacColumns ? countdownSlotWidth : nil, alignment: .leading)
+                    .frame(minWidth: alignMacColumns || countdown.isEmpty ? nil : countdownSlotWidth, alignment: .trailing)
             }
         }
     }
@@ -487,9 +523,8 @@ struct PhoneWidgetPlanRow: View {
     }
 
     private func capStatus(_ cap: WidgetWindowItem) -> some View {
-        let countdown = cap.countdown(now: now)
         return VStack(spacing: 1) {
-            Text(countdown.isEmpty ? "At cap" : "\(cap.cadenceToken) cap resets in \(countdown)")
+            Text(WidgetPresentation.capCountdownText(window: cap, now: now))
                 .font(.system(size: 10, weight: .semibold))
             if let reset = cap.resetAt {
                 Text(reset, format: .dateTime.weekday(.abbreviated).hour().minute())
@@ -525,7 +560,7 @@ struct PhoneWidgetPlanRow: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-            } else if quotasPerProvider == .twoIfAvailable, let pair = platform.dualWindows(now: now) {
+            } else if quotasPerProvider == .twoIfAvailable, let pair = platform.overviewPair(now: now) {
                 HStack(alignment: .top, spacing: 6) {
                     PhoneWidgetMeter(window: pair.window1, now: now)
                     PhoneWidgetMeter(window: pair.window2, now: now)
@@ -559,6 +594,7 @@ struct PhoneWidgetPlanRow: View {
 private struct PhoneWidgetMeter: View {
     let window: WidgetWindowItem
     let now: Date
+    @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
 
     private var fraction: Double? {
         guard !window.isMasked, let percent = window.remainingPercent, percent.isFinite else { return nil }
@@ -576,6 +612,7 @@ private struct PhoneWidgetMeter: View {
 
     private var pill: Color {
         guard let fraction else { return .clear }
+        if markStyle != .brand { return Color.primary.opacity(0.12) }
         if let elapsed = window.elapsedFraction(now: now), elapsed > 0, elapsed < 1 {
             let delta = fraction - (1 - elapsed)
             if delta >= 0 { return .green.opacity(0.18) }
@@ -623,6 +660,98 @@ private struct PhoneWidgetMeter: View {
     }
 }
 
+// MARK: - Mac Overview
+
+/// Both Mac layouts share the meter columns, so a single window occupies
+/// the same left slot as a paired row.  A fully single-window widget uses
+/// the whole width instead.
+struct MacWidgetPlanRow: View {
+    let platform: WidgetPlatformItem
+    let pick: WidgetWindowPick
+    let pair: (window1: WidgetWindowItem, window2: WidgetWindowItem)?
+    let alignSingle: Bool
+    let compact: Bool
+    let markSize: CGFloat
+    let horizontalSpacing: CGFloat
+    let now: Date
+
+    private var title: some View {
+        HStack(spacing: 5) {
+            ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: markSize)
+            if !compact {
+                Text(platform.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityLabel(platform.title)
+    }
+
+    private var selected: WidgetWindowItem? {
+        platform.controllingWindow(pick)
+    }
+
+    private func meter(_ window: WidgetWindowItem?) -> some View {
+        WidgetMeterRow(
+            window: window,
+            fallbackPercent: platform.remainingPercent,
+            fallbackCountdown: platform.countdown(now: now),
+            isMasked: platform.isMasked,
+            captionFont: 9,
+            percentFont: 11,
+            barHeight: 4,
+            percentSlotWidth: 29,
+            countdownSlotWidth: 39,
+            alignMacColumns: true,
+            timestamp: now
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var meters: some View {
+        HStack(spacing: horizontalSpacing) {
+            meter(pair?.window1 ?? selected)
+            if let second = pair?.window2 {
+                meter(second)
+            } else if alignSingle {
+                Color.clear.frame(height: 1).frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    var body: some View {
+        let extra = pair?.window2
+        if let cap = platform.atCapWindow(now: now) {
+            HStack(spacing: 7) {
+                title
+                Text(WidgetPresentation.capCountdownText(window: cap, now: now))
+                    .font(.system(size: compact ? 10 : 11, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                if let extra, extra.isExtraAllowance && extra.isFresh(now: now) {
+                    meter(extra)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        } else if compact {
+            HStack(spacing: 7) {
+                title
+                meters
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                title
+                meters
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 // MARK: - Plan Grid
 
 /// The plan list for a widget, honouring one or two plans per row, and
@@ -645,10 +774,48 @@ struct PlanGrid: View {
     var horizontalSpacing: CGFloat = 12
     var detailScope: String? = nil
     var usesPhoneRows = false
+    var usesMacOverview = false
+    var compactMac = false
     var now = Date()
 
+    private func macPair(_ platform: WidgetPlatformItem) -> (window1: WidgetWindowItem, window2: WidgetWindowItem)? {
+        guard quotasPerProvider == .twoIfAvailable, columns <= 1 else { return nil }
+        return platform.overviewPair(now: now)
+    }
+
+    private var hasMacPair: Bool {
+        platforms.contains { platform in
+            guard let pair = macPair(platform) else { return false }
+            return platform.atCapWindow(now: now) == nil
+                || (pair.window2.isExtraAllowance && pair.window2.isFresh(now: now))
+        }
+    }
+
+    private func macRow(_ platform: WidgetPlatformItem) -> some View {
+        MacWidgetPlanRow(platform: platform, pick: pick, pair: macPair(platform),
+                         alignSingle: hasMacPair, compact: compactMac, markSize: markSize,
+                         horizontalSpacing: horizontalSpacing, now: now)
+    }
+
     var body: some View {
-        if usesPhoneRows && columns <= 1 {
+        if usesMacOverview && columns <= 1 {
+            VStack(spacing: compactMac ? 4 : 4.5) {
+                ForEach(platforms) { platform in
+                    if !compactMac && platform.id != platforms.first?.id { Divider().opacity(0.5) }
+                    macRow(platform)
+                }
+            }
+        } else if usesMacOverview {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
+                      alignment: .leading, spacing: 4) {
+                ForEach(Array(platforms.enumerated()), id: \.element.id) { index, platform in
+                    VStack(spacing: 4) {
+                        if index >= 2 { Divider().opacity(0.5) }
+                        macRow(platform)
+                    }
+                }
+            }
+        } else if usesPhoneRows && columns <= 1 {
             VStack(spacing: 3) {
                 ForEach(platforms) { platform in
                     if platform.id != platforms.first?.id { Divider().opacity(0.5) }

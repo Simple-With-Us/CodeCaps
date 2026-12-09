@@ -78,6 +78,43 @@ public enum WidgetDetailLevel: String, AppEnum, Sendable {
     ]
 }
 
+// MARK: - Presentation Choices
+
+/// The Mac overview layout, independent of quota selection and appearance.
+public enum WidgetMacLayout: String, AppEnum, Sendable {
+    case standard, compact
+
+    public static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Mac Layout")
+    public static var caseDisplayRepresentations: [WidgetMacLayout: DisplayRepresentation] = [
+        .standard: "Platform Names And Dividers",
+        .compact: "Compact (Logos Only)"
+    ]
+}
+
+public enum WidgetMarkStyle: String, AppEnum, Sendable {
+    case brand, monochrome, monochromeLight, monochromeDark
+
+    public static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Appearance")
+    public static var caseDisplayRepresentations: [WidgetMarkStyle: DisplayRepresentation] = [
+        .brand: "Brand Colors",
+        .monochrome: "Monochrome (Match System)",
+        .monochromeLight: "Monochrome Light",
+        .monochromeDark: "Monochrome Dark"
+    ]
+}
+
+public enum WidgetHeaderStyle: String, AppEnum, Sendable {
+    case automatic, updatedTime, trackedCount, none
+
+    public static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Header Text")
+    public static var caseDisplayRepresentations: [WidgetHeaderStyle: DisplayRepresentation] = [
+        .automatic: "Automatic",
+        .updatedTime: "Updated Time",
+        .trackedCount: "Tracked Count",
+        .none: "None"
+    ]
+}
+
 // MARK: - Plan Entity
 
 /// A selectable plan, listed from the live snapshot so the picker's options are
@@ -209,7 +246,7 @@ public struct SelectQuotaIntent: WidgetConfigurationIntent {
     public init() {}
 
     public static var title: LocalizedStringResource = "Choose Quotas"
-    public static var description = IntentDescription("Pick which plan this widget shows, how many plans share a row, whether to show two quotas per provider, and which window stands in when displaying a single bar.")
+    public static var description = IntentDescription("Choose quotas, layout, appearance, and header details for this widget.")
 
     /// The plan to show.  Unset means every plan, in the overview widgets, and
     /// the most urgent one in the focus widget.
@@ -235,8 +272,33 @@ public struct SelectQuotaIntent: WidgetConfigurationIntent {
     @Parameter(title: "Detail Level", default: .automatic)
     public var detailLevel: WidgetDetailLevel
 
+    @Parameter(title: "Mac Layout", default: .standard)
+    public var macLayout: WidgetMacLayout
+
+    @Parameter(title: "Appearance", default: .brand)
+    public var markStyle: WidgetMarkStyle
+
+    @Parameter(title: "Show CodeCaps Logo", default: true)
+    public var showsLogo: Bool
+
+    @Parameter(title: "Header Text", default: .automatic)
+    public var headerStyle: WidgetHeaderStyle
+
     public static var parameterSummary: some ParameterSummary {
-        Summary("Show \(\.$quotas) or \(\.$plan) \(\.$rowLayout) with \(\.$quotasPerProvider) (\(\.$windowPick)) \(\.$detailLevel)")
+        #if os(macOS)
+        Summary("Show \(\.$quotas) or \(\.$plan) \(\.$rowLayout) with \(\.$quotasPerProvider) (\(\.$windowPick)) \(\.$detailLevel)") {
+            \.$macLayout
+            \.$markStyle
+            \.$showsLogo
+            \.$headerStyle
+        }
+        #else
+        Summary("Show \(\.$quotas) or \(\.$plan) \(\.$rowLayout) with \(\.$quotasPerProvider) (\(\.$windowPick)) \(\.$detailLevel)") {
+            \.$markStyle
+            \.$showsLogo
+            \.$headerStyle
+        }
+        #endif
     }
 }
 

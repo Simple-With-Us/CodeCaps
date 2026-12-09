@@ -22,7 +22,7 @@ public struct CodeCapsWidgetEntry: TimelineEntry {
     ) {
         self.date = date
         self.platforms = platforms
-        self.lastUpdated = lastUpdated
+        self.lastUpdated = lastUpdated.flatMap { $0 <= date ? $0 : nil }
         self.isPlaceholder = isPlaceholder
         self.configuration = configuration
     }
@@ -43,6 +43,11 @@ public struct CodeCapsWidgetEntry: TimelineEntry {
     }
 
     public var detailLevel: WidgetDetailLevel { configuration?.detailLevel ?? .automatic }
+
+    public var macLayout: WidgetMacLayout { configuration?.macLayout ?? .standard }
+    public var markStyle: WidgetMarkStyle { configuration?.markStyle ?? .brand }
+    public var showsLogo: Bool { configuration?.showsLogo ?? true }
+    public var headerStyle: WidgetHeaderStyle { configuration?.headerStyle ?? .automatic }
 
     /// A presentation scope, not an account identity. Identical configurations
     /// share the selected detail and the Back action clears only this scope.
@@ -156,7 +161,9 @@ public enum WidgetSnapshotStore {
         return (try? JSONSerialization.jsonObject(with: blob, options: [])) as? [[String: Any]]
     }
 
-    private static func observedAt(in data: Data) -> Date? {
+    /// Read a genuinely reported timestamp, not the time we fetched or cached the file.
+    /// Some producers report a clock ahead of the widget; ignore those records for the header.
+    static func observedAt(in data: Data, now: Date) -> Date? {
         guard let envelope = try? JSONDecoder().decode(SnapshotEnvelope.self, from: data),
               let windows = envelope.windows else {
             return nil
@@ -173,7 +180,7 @@ public enum WidgetSnapshotStore {
             fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             return fractional.date(from: occurredAt)
         }
-        return dates.max()
+        return dates.filter { $0 <= now }.max()
     }
 
     public static func readSnapshot(now: Date = Date()) -> (platforms: [WidgetPlatformItem], lastUpdated: Date?, isPlaceholder: Bool) {
@@ -189,8 +196,7 @@ public enum WidgetSnapshotStore {
             if FileManager.default.fileExists(atPath: file.path) {
                 if let data = try? Data(contentsOf: file) {
                     if let parsed = decodeSnapshot(data, platformOrder: order, now: now, manifest: manifest) {
-                        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
-                        let modDate = observedAt(in: data) ?? (attrs?[.modificationDate] as? Date)
+                        let lastReported = observedAt(in: data, now: now)
                         switch AppGroupSnapshotReadPolicy.decision(
                             filePresent: true,
                             readSucceeded: true,
@@ -200,9 +206,9 @@ public enum WidgetSnapshotStore {
                         case .consultNextTier:
                             break
                         case .stopAuthoritativeEmpty:
-                            return ([], modDate, true)
+                            return ([], lastReported, true)
                         case .stopAuthoritativeContent:
-                            return (parsed, modDate, false)
+                            return (parsed, lastReported, false)
                         }
                     }
                 }
@@ -215,9 +221,7 @@ public enum WidgetSnapshotStore {
             if let data = try? Data(contentsOf: file) {
                 let parsed = decodeSnapshot(data, platformOrder: order, now: now, manifest: manifest) ?? []
                 if !parsed.isEmpty {
-                    let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
-                    let modDate = attrs?[.modificationDate] as? Date
-                    return (parsed, modDate, false)
+                    return (parsed, observedAt(in: data, now: now), false)
                 }
             }
         }
@@ -228,9 +232,7 @@ public enum WidgetSnapshotStore {
             if let data = try? Data(contentsOf: file) {
                 let parsed = decodeSnapshot(data, platformOrder: order, now: now, manifest: manifest) ?? []
                 if !parsed.isEmpty {
-                    let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
-                    let modDate = attrs?[.modificationDate] as? Date
-                    return (parsed, modDate, false)
+                    return (parsed, observedAt(in: data, now: now), false)
                 }
             }
         }
@@ -241,9 +243,7 @@ public enum WidgetSnapshotStore {
             if let data = try? Data(contentsOf: URL(fileURLWithPath: hostPath)) {
                 let parsed = decodeSnapshot(data, platformOrder: order, now: now, manifest: manifest) ?? []
                 if !parsed.isEmpty {
-                    let attrs = try? FileManager.default.attributesOfItem(atPath: hostPath)
-                    let modDate = attrs?[.modificationDate] as? Date
-                    return (parsed, modDate, false)
+                    return (parsed, observedAt(in: data, now: now), false)
                 }
             }
         }
@@ -270,12 +270,12 @@ public enum WidgetSnapshotStore {
         let tokenStore = CompanionReadTokenStore(accessGroup: appGroupId)
         let tokenState = tokenStore.readForWidget(shared: defaults)
         if case .unavailable = tokenState { return cached }
-        let token = tokenState.token ?? ""
+        let readToken = tokenState.token ?? ""
         let manifest = readPersistedManifest(defaults: defaults)
         do {
             let data = try await WidgetSnapshotFetcher.fetch(
                 endpoint: endpoint,
-                bearerToken: token,
+                bearerToken: readToken,
                 configuration: configuration
             )
             guard let platforms = decodeSnapshot(data, platformOrder: defaults.stringArray(forKey: "platformOrder") ?? [], now: now, manifest: manifest) else {
@@ -287,9 +287,11 @@ public enum WidgetSnapshotStore {
             }
             let file = container.appendingPathComponent("quota-windows.json")
             try data.write(to: file, options: .atomic)
-            let observedAt = observedAt(in: data) ?? cached.lastUpdated ?? now
-            try? FileManager.default.setAttributes([.modificationDate: observedAt], ofItemAtPath: file.path)
-            return (platforms, observedAt, platforms.isEmpty)
+            let lastReported = observedAt(in: data, now: now)
+            if let lastReported {
+                try? FileManager.default.setAttributes([.modificationDate: lastReported], ofItemAtPath: file.path)
+            }
+            return (platforms, lastReported, platforms.isEmpty)
         } catch {
             return cached
         }
