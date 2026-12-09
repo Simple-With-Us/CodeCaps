@@ -344,17 +344,48 @@ import AppIntents
   }
   print("PASS: iPhone widget preserves names by default and renders logos-only layouts")
  }
+ @MainActor static func renderAutomaticWidgetHeader() throws {
+  let date = Date(timeIntervalSince1970: 1_790_013_600)
+  let observed = date.addingTimeInterval(-165)
+  let reset = date.addingTimeInterval(9_180)
+  let window = WidgetWindowItem(id: "weekly", label: "7d", cadence: "7d", remainingPercent: 0,
+                                resetAt: reset, isExhausted: true, observedAt: observed)
+  let platform = WidgetPlatformItem(id: "openai", providerKey: "openai", title: "Codex", subtitle: "",
+                                    remainingPercent: 0, resetAt: reset, windows: [window])
+  let update = SelectQuotaIntent()
+  update.headerStyle = .updatedTime
+  let defaultEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed)
+  let explicitEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed, configuration: update)
+  let automatic = OverviewMediumView.automaticHeader
+  precondition(defaultEntry.headerCaption(default: automatic, shown: 1) == "1 Tracked Plan")
+  let label = DateFormatter.localizedString(from: observed, dateStyle: .none, timeStyle: .short)
+  precondition(explicitEntry.headerCaption(default: automatic, shown: 1) == "Updated \(label)")
+  precondition(label != DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short))
+  let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
+  for phone in [false, true] {
+   for (kind, entry) in [("default", defaultEntry), ("updated", explicitEntry)] {
+    let contents = OverviewMediumView(entry: entry, usesPhoneRows: phone)
+     .frame(width: 338, height: 158).background(.white).environment(\.colorScheme, .light)
+    guard let image = ImageRenderer(content: contents).cgImage else { fatalError("medium header did not render") }
+    try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+     .write(to: URL(fileURLWithPath: "\(directory)/header-\(phone ? "iphone" : "mac")-\(kind).png"))
+   }
+  }
+  print("PASS: default medium headers show tracked count; only explicit choice shows labeled update time")
+ }
  @MainActor static func main() async throws {
   precondition(NSImage(named: NSImage.Name("provider-openai")) != nil, "provider marks must resolve in native fixtures")
   if ProcessInfo.processInfo.environment["CODECAPS_WIDGET_OVERVIEW_ONLY"] == "1" {
    try renderMacLayouts()
    try renderDenseMacLayouts()
    try renderPhoneWidgetNames()
+   try renderAutomaticWidgetHeader()
    return
   }
   try renderMacLayouts()
   try renderDenseMacLayouts()
   try renderPhoneWidgetNames()
+  try renderAutomaticWidgetHeader()
   try await checkSemantics()
   try renderPhoneRows()
   let now=Date()

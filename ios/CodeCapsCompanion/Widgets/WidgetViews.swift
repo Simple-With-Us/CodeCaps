@@ -321,9 +321,11 @@ extension CodeCapsWidgetEntry {
         switch mode {
         case .updatedTime:
             guard let lastUpdated, lastUpdated <= date, lastUpdated <= Date() else { return nil }
-            return DateFormatter.localizedString(from: lastUpdated, dateStyle: .none, timeStyle: .short)
+            let time = DateFormatter.localizedString(from: lastUpdated, dateStyle: .none, timeStyle: .short)
+            return "Updated \(time)"
         case .trackedCount:
-            return shown < platforms.count ? "\(shown) of \(platforms.count) Tracked" : "\(platforms.count) Tracked Plans"
+            if shown < platforms.count { return "\(shown) of \(platforms.count) Tracked" }
+            return platforms.count == 1 ? "1 Tracked Plan" : "\(platforms.count) Tracked Plans"
         case .automatic, .none:
             return nil
         }
@@ -424,6 +426,8 @@ struct OverviewSmallView: View {
 // MARK: - Overview Medium View
 
 struct OverviewMediumView: View {
+    static let automaticHeader: WidgetHeaderStyle = .trackedCount
+
     let entry: CodeCapsWidgetEntry
     var pick: WidgetWindowPick = .mostUrgent
     var columns: Int = 1
@@ -450,7 +454,7 @@ struct OverviewMediumView: View {
             .padding(14)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                OverviewHeader(entry: entry, automatic: .updatedTime, shown: displayed.count, size: 15)
+                OverviewHeader(entry: entry, automatic: Self.automaticHeader, shown: displayed.count, size: 15)
 
                 PlanGrid(
                     platforms: displayed,

@@ -627,6 +627,8 @@ private struct PhoneWidgetMeter: View {
     let window: WidgetWindowItem
     let now: Date
     var usesLargerBar = false
+    private let cadenceWidth: CGFloat = 18
+    private let valueWidth: CGFloat = 34
     @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
 
     private var fraction: Double? {
@@ -661,24 +663,36 @@ private struct PhoneWidgetMeter: View {
                 Text(caption)
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1).minimumScaleFactor(0.7)
-                    .frame(width: 18, alignment: .leading)
-                if isCurrent, let fraction {
-                    MiniProgressBar(fraction: fraction,
-                                    color: WidgetPresentation.quotaBarRemainingColor,
-                                    elapsedFraction: window.elapsedFraction(now: now),
-                                    hasReading: true,
-                                    height: usesLargerBar ? 7 : 6)
-                    .frame(minWidth: 7)
+                    .frame(width: cadenceWidth, alignment: .leading)
+                if !isCurrent {
+                    Color.clear
+                        .frame(minWidth: 7, maxWidth: .infinity)
+                        .overlay {
+                            Text(window.displayPercent)
+                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    Color.clear.frame(width: valueWidth)
                 } else {
-                    Spacer(minLength: 0)
+                    if let fraction {
+                        MiniProgressBar(fraction: fraction,
+                                        color: WidgetPresentation.quotaBarRemainingColor,
+                                        elapsedFraction: window.elapsedFraction(now: now),
+                                        hasReading: true,
+                                        height: usesLargerBar ? 7 : 6)
+                            .frame(minWidth: 7)
+                    } else {
+                        Color.clear.frame(minWidth: 7, maxWidth: .infinity)
+                    }
+                    Text(window.displayPercent)
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1).minimumScaleFactor(0.68)
+                        .padding(.horizontal, 2)
+                        .background(pill, in: RoundedRectangle(cornerRadius: 3))
+                        .frame(width: valueWidth, alignment: .trailing)
                 }
-                Text(window.displayPercent)
-                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.68)
-                    .padding(.horizontal, 2)
-                    .background(isCurrent ? pill : .clear, in: RoundedRectangle(cornerRadius: 3))
-                    .frame(minWidth: 29, alignment: .trailing)
             }
             .frame(height: 15)
             Text(footer)
@@ -686,6 +700,8 @@ private struct PhoneWidgetMeter: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .padding(.trailing, valueWidth - cadenceWidth)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
