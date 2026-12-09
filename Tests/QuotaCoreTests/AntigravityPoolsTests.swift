@@ -62,6 +62,23 @@ final class AntigravityPoolsTests: XCTestCase {
         XCTAssertEqual(gemini.maskedWindowIds, ["antigravity:gemini:5h"])
     }
 
+    func testImpossibleUntypedResetDoesNotMasqueradeAsFiveHour() throws {
+        let typed = report("gemini-pro", 51, period: "5h")
+        let untyped = QuotaWindow(
+            id: "gemini-neon", provider: "Antigravity", via: "antigravity", sourceApp: "local-mac",
+            modelId: "gemini-neon", label: "gemini-neon", remainingPercent: 11,
+            resetAt: "2026-09-14T00:42:00Z", occurredAt: "2026-09-13T10:04:00Z"
+        )
+        XCTAssertNil(AntigravityQuotaGroups.cadenceKey(for: untyped))
+        XCTAssertTrue(AntigravityQuotaGroups.normalize([untyped]).isEmpty)
+        XCTAssertNil(AntigravityQuotaGroups.pools(from: [untyped], now: now).first?.remainingPercent)
+        let normalized = AntigravityQuotaGroups.normalize([typed, untyped])
+        XCTAssertEqual(normalized.map(\.id), ["antigravity:gemini:5h"])
+        let remaining = try XCTUnwrap(normalized.first)
+        XCTAssertEqual(remaining.boundedRemainingPercent, 51)
+        XCTAssertEqual(remaining.resetAt, typed.resetAt)
+    }
+
     func testAStaleObservationNeverSetsTheHeadlineNumber() {
         let windows = AntigravityQuotaGroups.normalize([report("gemini-pro", 89)], includeMissing: true)
         let stale = ISO8601DateFormatter().date(from: "2026-09-13T18:00:00Z")!
