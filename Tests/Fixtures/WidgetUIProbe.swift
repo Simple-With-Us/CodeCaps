@@ -226,13 +226,104 @@ import AppIntents
 
   print("PASS: Mac standard and compact widget layouts; header and future timestamp policy")
  }
+ @MainActor static func renderDenseMacLayouts() throws {
+  let now = Date()
+  let compact = SelectQuotaIntent(); compact.macLayout = .compact; compact.headerStyle = .none
+  let standard = SelectQuotaIntent(); standard.macLayout = .standard; standard.headerStyle = .none
+  let providerKeys = ["minimax", "anthropic", "openai", "muse-code", "muse-assist",
+     "google-antigravity", "zai", "github-copilot", "cursor", "grok-bot", "xai", "grok",
+     "kimi", "alibaba-token-plan", "azure-openai"]
+  let platforms = providerKeys.enumerated().map { index, key -> WidgetPlatformItem in
+   func window(_ cadence: String, _ pct: Double) -> WidgetWindowItem {
+    WidgetWindowItem(id: "\(key):\(cadence)", label: cadence, cadence: cadence,
+     remainingPercent: pct, resetAt: now.addingTimeInterval(cadence == "5h" ? 5_400 : 53_760),
+     isExhausted: pct == 0, observedAt: now)
+   }
+   let weekly = window("7d", index == 7 ? 0 : Double(80 - index))
+   let windows = [0, 1, 5, 6].contains(index) ? [window("5h", 90), weekly] : [weekly]
+   return WidgetPlatformItem(id: key, providerKey: key, title: key, subtitle: "", remainingPercent: weekly.remainingPercent,
+    resetAt: weekly.resetAt, windows: windows)
+  }
+  precondition(platforms.count == 15)
+  precondition(platforms[6].dualWindows() != nil, "row 7 must exercise a pair")
+  precondition(platforms[7].atCapWindow(now: now) != nil, "row 8 must exercise cap text")
+  precondition(platforms[8].dualWindows() == nil && platforms[8].atCapWindow(now: now) == nil,
+               "row 9 must exercise the aligned single meter")
+  struct Pixels {
+   let image: CGImage
+   let rgba: [UInt8]
+   var width: Int { image.width }
+   var height: Int { image.height }
+   init(_ image: CGImage) {
+    self.image = image
+    let row = image.width * 4
+    var bytes = [UInt8](repeating: 0, count: row * image.height)
+    bytes.withUnsafeMutableBytes { raw in
+     let context = CGContext(data: raw.baseAddress, width: image.width, height: image.height,
+      bitsPerComponent: 8, bytesPerRow: row, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+     context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    }
+    rgba = bytes
+   }
+   func delta(from other: Pixels) -> (count: Int, minY: Int, maxY: Int) {
+    precondition(width == other.width && height == other.height)
+    var count = 0, minY = height, maxY = -1
+    for offset in stride(from: 0, to: rgba.count, by: 4) where
+     rgba[offset] != other.rgba[offset] || rgba[offset + 1] != other.rgba[offset + 1]
+     || rgba[offset + 2] != other.rgba[offset + 2] || rgba[offset + 3] != other.rgba[offset + 3] {
+     let y = offset / (width * 4)
+     count += 1; minY = min(minY, y); maxY = max(maxY, y)
+    }
+    return (count, minY, maxY)
+   }
+  }
+  func render(_ count: Int, _ configuration: SelectQuotaIntent, columns: Int, width: Int, height: Int) -> Pixels {
+   let entry = CodeCapsWidgetEntry(date: now, platforms: Array(platforms.prefix(count)), configuration: configuration)
+   let widget = OverviewLargeView(entry: entry, columns: columns, usesPhoneRows: false)
+    .frame(width: CGFloat(width), height: CGFloat(height), alignment: .top)
+    .clipped().background(Color.white).environment(\.colorScheme, .light)
+   let renderer = ImageRenderer(content: widget)
+   renderer.scale = 1
+   guard let image = renderer.cgImage else { fatalError("dense Mac widget did not render") }
+   precondition(image.width == width && image.height == height)
+   return Pixels(image)
+  }
+  let height = 354
+  for width in [292, 338] {
+   func verify(_ configuration: SelectQuotaIntent, columns: Int, cap: Int, mustSee: [Int], layout: String) throws {
+    let full = render(15, configuration, columns: columns, width: width, height: height)
+    let capped = render(cap, configuration, columns: columns, width: width, height: height)
+    precondition(full.delta(from: capped).count == 0, "\(layout) should show exactly \(cap) of 15 rows")
+    for row in mustSee {
+     let atSize = render(row, configuration, columns: columns, width: width, height: height)
+      .delta(from: render(row - 1, configuration, columns: columns, width: width, height: height))
+     let tall = render(row, configuration, columns: columns, width: width, height: height + 80)
+      .delta(from: render(row - 1, configuration, columns: columns, width: width, height: height + 80))
+     precondition(atSize.count > 30 && atSize.minY >= 3 && atSize.maxY < height - 3,
+                  "\(layout) row \(row) must paint inside the visible \(width)x\(height) canvas")
+     precondition(atSize.count == tall.count && atSize.maxY - atSize.minY == tall.maxY - tall.minY,
+                  "\(layout) row \(row) at \(width)x\(height) is clipped or compressed versus the taller canvas (\(atSize), \(tall))")
+     print("PASS: \(layout) \(width)x\(height), row \(row) changes \(atSize.count) pixels in y=\(atSize.minY)...\(atSize.maxY), equal to taller canvas")
+    }
+    let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
+    try NSBitmapImageRep(cgImage: full.image).representation(using: .png, properties: [:])!
+     .write(to: URL(fileURLWithPath: "\(directory)/widget-mac-dense-\(layout)-\(width).png"))
+   }
+   try verify(compact, columns: 1, cap: 9, mustSee: [7, 8, 9], layout: "compact")
+   try verify(standard, columns: 1, cap: 6, mustSee: [6], layout: "standard")
+   try verify(standard, columns: 2, cap: 12, mustSee: [12], layout: "two-column")
+  }
+ }
  @MainActor static func main() async throws {
   precondition(NSImage(named: NSImage.Name("provider-openai")) != nil, "provider marks must resolve in native fixtures")
   if ProcessInfo.processInfo.environment["CODECAPS_WIDGET_OVERVIEW_ONLY"] == "1" {
    try renderMacLayouts()
+   try renderDenseMacLayouts()
    return
   }
   try renderMacLayouts()
+  try renderDenseMacLayouts()
   try await checkSemantics()
   try renderPhoneRows()
   let now=Date()
