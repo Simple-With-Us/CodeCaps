@@ -89,6 +89,34 @@ public enum LocalQuotaSnapshot {
         }
     }
 
+    /// Same envelope as the handoff, with optional freshness beside a widget
+    /// window only.  Generic QuotaWindow encoding does not expose this field.
+    private struct WidgetPayload: Encodable {
+        let format = "usage-monitor-local-quotas"
+        let version = 1
+        let producer = LocalQuotaSnapshot.producerName
+        let producerInstanceId = QuotaPublisher.producerInstanceId
+        let generatedAt: String
+        let windows: [WidgetWindow]
+        let customMarks: [String: CustomMarkPayload]?
+    }
+
+    private struct WidgetWindow: Encodable {
+        let window: QuotaWindow
+        let now: Date
+
+        private enum PresentationKeys: String, CodingKey { case confirmedAt }
+
+        func encode(to encoder: Encoder) throws {
+            try window.encode(to: encoder)
+            guard let date = window.widgetConfirmation(now: now) else { return }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var container = encoder.container(keyedBy: PresentationKeys.self)
+            try container.encode(formatter.string(from: date), forKey: .confirmedAt)
+        }
+    }
+
     /// One alert the Mac has already decided is worth raising.
     public struct AlertPayload: Codable, Equatable, Sendable {
         /// Stable identity, so the companion can raise each alert once rather
@@ -146,9 +174,6 @@ public enum LocalQuotaSnapshot {
         to url: URL = destination(),
         stampInstallationProvenance: Bool = false
     ) throws {
-        let manager = FileManager.default
-        let directory = url.deletingLastPathComponent()
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let published = safeIssues(issues)
         let payload = Payload(format: "usage-monitor-local-quotas", version: 1, producer: producerName,
                               producerInstanceId: QuotaPublisher.producerInstanceId,
@@ -162,10 +187,16 @@ public enum LocalQuotaSnapshot {
                               issues: published.isEmpty ? nil : published,
                               customMarks: customMarks,
                               alerts: (alerts?.isEmpty ?? true) ? nil : alerts)
+        try writePayload(payload, to: url)
+    }
+
+    private static func writePayload(_ payload: some Encodable, to url: URL) throws {
+        let manager = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let data = try JSONEncoder().encode(payload)
         guard data.count <= 10_485_760 else { throw CocoaError(.fileWriteOutOfSpace) }
         try writePrivately(data, to: url, in: directory, using: manager)
-
     }
 
     /// A separate widget cache can include pulled readings without changing the
@@ -177,7 +208,10 @@ public enum LocalQuotaSnapshot {
         to destination: URL? = appGroupDestination()
     ) throws {
         guard let destination else { throw CocoaError(.fileNoSuchFile) }
-        try write(windows: windows, customMarks: customMarks, now: now, to: destination)
+        let payload = WidgetPayload(generatedAt: ISO8601DateFormatter().string(from: now),
+                                    windows: windows.map { WidgetWindow(window: $0.normalizedForExport(), now: now) },
+                                    customMarks: customMarks)
+        try writePayload(payload, to: destination)
         guard let customMarks, !customMarks.isEmpty else { return }
         let manager = FileManager.default
         let marksDir = destination.deletingLastPathComponent().appendingPathComponent("CustomMarks", isDirectory: true)

@@ -91,6 +91,33 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
     /// key, so the fleet ingest payload and the handoff file are unchanged.
     public var sharedPoolOrigin: String? = nil
 
+    /// The server may confirm an unchanged reading without reporting a new
+    /// observation.  This sidecar is intentionally invisible to reading
+    /// equality and generic encoding (including transport and local handoff).
+    private struct WidgetFreshness: Equatable, Sendable {
+        var confirmedAt: Date? = nil
+        var reportedAt: Date? = nil
+
+        static func == (lhs: Self, rhs: Self) -> Bool { true }
+    }
+
+    private var widgetFreshness = WidgetFreshness()
+
+    static let decodeWidgetFreshnessKey = CodingUserInfoKey(rawValue: "codecaps.decodeWidgetFreshness")!
+    private enum WidgetFreshnessKeys: String, CodingKey { case confirmedAt, reportedAt }
+
+    func widgetConfirmation(now: Date) -> Date? {
+        // If either observation time is known, use the later one when checking
+        // that the confirmation does not predate this measurement.  Do not let
+        // the confirmation stand in for a missing original observed time.
+        guard canonicalProviderKey == "muse-assist", !skip, let measuredAt = occurredDate,
+              boundedRemainingPercent != nil || absoluteRemaining.map({ $0.isFinite && $0 >= 0 }) == true,
+              resetDate.map({ $0 > now }) != false else { return nil }
+        return QuotaFreshnessRule.validConfirmation(widgetFreshness.confirmedAt,
+            measuredAt: max(measuredAt, widgetFreshness.reportedAt ?? measuredAt),
+            resetAt: resetDate, now: now)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, provider, providerKey, providerLabel, via, sourceApp, modelId, modelType, label
         case remainingPercent, absoluteRemaining, absoluteLimit, quotaUnit, planName, planMetadata
@@ -188,6 +215,14 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         skipReason = try container.decodeIfPresent(String.self, forKey: .skipReason)
         occurredAt = try container.decodeIfPresent(String.self, forKey: .occurredAt) ?? ""
         source = try container.decodeIfPresent(String.self, forKey: .source)
+        if decoder.userInfo[Self.decodeWidgetFreshnessKey] as? Bool == true,
+           canonicalProviderKey == "muse-assist" {
+            let presentation = try decoder.container(keyedBy: WidgetFreshnessKeys.self)
+            widgetFreshness.confirmedAt = (try? presentation.decode(String.self, forKey: .confirmedAt))
+                .flatMap(ISO8601Date.parse)
+            widgetFreshness.reportedAt = (try? presentation.decode(String.self, forKey: .reportedAt))
+                .flatMap(ISO8601Date.parse)
+        }
     }
 
     public var occurredDate: Date? { ISO8601Date.parse(occurredAt) }

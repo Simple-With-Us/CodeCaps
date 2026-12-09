@@ -115,7 +115,7 @@ public actor QuotaClient {
                     throw QuotaClientError.responseTooLarge
                 }
                 do {
-                    return try JSONDecoder().decode(QuotaResponse.self, from: data)
+                    return try Self.decodeResponse(data)
                 } catch {
                     IdempotentGETRetryFilter.allowAutomaticFailedRequestCapture(endpoint: endpoint)
                     throw QuotaClientError.malformedResponse
@@ -144,6 +144,12 @@ public actor QuotaClient {
         }
         IdempotentGETRetryFilter.allowAutomaticFailedRequestCapture(endpoint: endpoint)
         throw QuotaClientError.transport
+    }
+
+    static func decodeResponse(_ data: Data) throws -> QuotaResponse {
+        let decoder = JSONDecoder()
+        decoder.userInfo[QuotaWindow.decodeWidgetFreshnessKey] = true
+        return try decoder.decode(QuotaResponse.self, from: data)
     }
 
     private func backoff(beforeAttempt attempt: Int, retryAfter: String?) async throws {
