@@ -645,7 +645,8 @@ final class WidgetTests: XCTestCase {
         let presentation = try readSource(at: Self.widgetPresentationURL)
         XCTAssertFalse(presentation.contains("Monthly fast requests"))
         // The Antigravity pools read as their own names so they fit a row.
-        XCTAssertTrue(presentation.contains("title: \"3rd-Party\""))
+        XCTAssertTrue(presentation.contains("title: \"Third-Party\""))
+        XCTAssertFalse(presentation.contains("title: \"3rd-Party\""))
     }
 
     /// Owner 2026-11-09: the small widget keeps days-and-hours off its rows;

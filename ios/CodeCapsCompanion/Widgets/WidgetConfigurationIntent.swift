@@ -287,23 +287,25 @@ public struct SelectQuotaIntent: WidgetConfigurationIntent {
     @Parameter(title: "Header Text", default: .automatic)
     public var headerStyle: WidgetHeaderStyle
 
+    #if os(macOS)
     public static var parameterSummary: some ParameterSummary {
-        #if os(macOS)
         Summary("Show \(\.$quotas) or \(\.$plan) \(\.$rowLayout) with \(\.$quotasPerProvider) (\(\.$windowPick)) \(\.$detailLevel)") {
             \.$macLayout
             \.$markStyle
             \.$showsLogo
             \.$headerStyle
         }
-        #else
+    }
+    #else
+    public static var parameterSummary: some ParameterSummary {
         Summary("Show \(\.$quotas) or \(\.$plan) \(\.$rowLayout) with \(\.$quotasPerProvider) (\(\.$windowPick)) \(\.$detailLevel)") {
             \.$markStyle
             \.$showsLogo
             \.$headerStyle
             \.$showsPlatformNames
         }
-        #endif
     }
+    #endif
 }
 
 // MARK: - Intent Timeline Provider
