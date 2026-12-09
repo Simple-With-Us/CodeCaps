@@ -512,7 +512,15 @@ public enum QuotaLocalScope {
     ) -> (fallback: [QuotaWindow], superseded: [QuotaWindow]) {
         var fallback: [QuotaWindow] = []
         var superseded: [QuotaWindow] = []
-        let fleetByProvider = Dictionary(grouping: fleet, by: \.canonicalProviderKey)
+        // The grouped Linux Antigravity collector uses a distinct producer
+        // instance. It is not proof of this Mac’s quota entitlement: keep its
+        // readings in All Sources instead of adopting or superseding here.
+        let localFallbackCandidates = fleet.filter { window in
+            let instance = window.producerInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return window.canonicalProviderKey != "google-antigravity"
+                || instance?.hasPrefix("antigravity-linux-") != true
+        }
+        let fleetByProvider = Dictionary(grouping: localFallbackCandidates, by: \.canonicalProviderKey)
         let adoptedByProvider = Dictionary(grouping: adopted, by: \.canonicalProviderKey)
 
         for (key, windows) in fleetByProvider {
