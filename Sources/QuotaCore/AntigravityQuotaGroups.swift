@@ -156,6 +156,7 @@ public enum AntigravityQuotaGroups {
             // the pool headline.
             let counted = ordered.filter {
                 !$0.isSubModelLimit
+                    && cadence($0) != nil
                     && !masked.contains($0.id)
                     && $0.boundedRemainingPercent != nil
                     && QuotaWindowSnapshot(window: $0, now: now).isFresh
@@ -244,9 +245,18 @@ public enum AntigravityQuotaGroups {
             || weeklyLabels.contains(label) { return "weekly" }
         if ["5h", "5hr", "5-hour", "5hours", "300m"].contains(token ?? "")
             || fiveHourLabels.contains(label) { return "5h" }
-        // The helper's model quotaInfo is the short pool.  A weekly reading
-        // must be explicitly identified; a reset's distance is not a duration.
-        if token == nil && value.sourceApp == "local-mac" && value.modelId != nil { return "5h" }
+        // The local helper's untyped model quotaInfo can stand in for the
+        // short pool, but not when the reset contradicts a five-hour window.
+        // Check against the observation time, not the display clock: waiting
+        // for an impossible countdown to enter the last five hours does not
+        // establish the cadence.  Never infer a weekly window from this.
+        if token == nil && value.sourceApp == "local-mac" && value.modelId != nil {
+            if let reset = value.resetDate, let observed = value.occurredDate,
+               reset.timeIntervalSince(observed) > 5 * 60 * 60 {
+                return nil
+            }
+            return "5h"
+        }
         return nil
     }
 }
