@@ -365,6 +365,54 @@ public enum QuotaCardProjection {
         return nil
     }
 
+    /// A grouped Linux feed and a Mac feed are different producer scopes,
+    /// not evidence of one entitlement. Use one scope for both mobile pools.
+    /// Legacy feeds with no grouped Linux producer keep their current display.
+    public static func antigravityScopeIndices(
+        in readings: [Reading], producerIds: [String?], now: Date = Date()
+    ) -> [Int] {
+        guard readings.count == producerIds.count else { return [] }
+        let ids = producerIds.map { raw -> String? in
+            let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return id?.isEmpty == false ? id : nil
+        }
+        guard ids.contains(where: { $0?.hasPrefix("antigravity-linux-") == true }) else {
+            return Array(readings.indices)
+        }
+        let groups = Dictionary(grouping: readings.indices, by: { ids[$0] })
+        func score(_ indices: [Int]) -> (Int, Date) {
+            var slots: Set<String> = []
+            var newest = Date.distantPast
+            for index in indices {
+                let reading = readings[index]
+                guard reading.isQuota, reading.detailName == nil, reading.hasReading,
+                      let period = antigravityPeriod(reading),
+                      QuotaFreshnessRule.isFresh(observedAt: reading.reportedAt, resetAt: reading.resetAt, now: now)
+                else { continue }
+                let name = [reading.id, reading.label, reading.modelId ?? "", reading.modelType ?? ""]
+                    .joined(separator: " ").lowercased()
+                let pool = (name.contains("gemini") || name.contains("argon")) ? "gemini" : "third-party"
+                slots.insert(pool + ":" + period)
+                newest = max(newest, reading.reportedAt ?? .distantPast)
+            }
+            return (slots.count, newest)
+        }
+        let ordered = groups.keys.sorted { ($0 ?? "") < ($1 ?? "") }
+        // Rank complete current observations above a partial snapshot, then
+        // use recency; tie-breaking by id stays stable across payload order.
+        var best: [Int] = []
+        var rank = (-1, Date.distantPast)
+        for key in ordered {
+            guard let indices = groups[key] else { continue }
+            let candidate = score(indices)
+            if candidate > rank {
+                best = indices
+                rank = candidate
+            }
+        }
+        return best
+    }
+
     /// Exported pool rows are authoritative; raw model observations fill only absent periods.
     public static func selectedPoolIndices(in readings: [Reading], poolKey: String, now: Date = Date()) -> [Int] {
         ["5h", "weekly"].compactMap { period in

@@ -1113,7 +1113,11 @@ public enum WidgetPresentation {
             platforms.append(built)
         }
 
-        // Antigravity consolidation
+        // Apply the same producer boundary as the companion.
+        let antigravityReadings = antigravityWindows.map { quotaReading($0, providerKey: "google-antigravity") }
+        let scope = QuotaCardProjection.antigravityScopeIndices(
+            in: antigravityReadings, producerIds: antigravityWindows.map(\.producerInstanceId), now: now)
+        antigravityWindows = scope.map { antigravityWindows[$0] }
         if !antigravityWindows.isEmpty {
             let geminiWindows = antigravityWindows.filter {
                 let s = ($0.id + " " + $0.label + " " + ($0.modelType ?? "") + " " + ($0.modelId ?? "")).lowercased()
