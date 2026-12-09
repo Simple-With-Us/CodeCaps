@@ -71,11 +71,11 @@ final class AntigravitySummaryReaderTests: XCTestCase {
         let record = home.appendingPathComponent("environment.txt")
         let cli = home.appendingPathComponent(".local/bin/agy")
         try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Record the environment the CLI ran under, so the test can see
+        // Record the command and environment, so the test can see
         // whether it could have reached the system's `open`.
         let script = """
         #!/bin/sh
-        printf 'PATH=%s\\nBROWSER=%s\\nOPEN=%s\\n' "$PATH" "$BROWSER" "$(command -v open)" > '\(record.path)'
+        printf 'PATH=%s\\nBROWSER=%s\\nOPEN=%s\\nARGS=%s\\n' "$PATH" "$BROWSER" "$(command -v open)" "$*" > '\(record.path)'
         printf '%s' '\(Self.cliSummary)'
         """
         try Data(script.utf8).write(to: cli)
@@ -93,6 +93,7 @@ final class AntigravitySummaryReaderTests: XCTestCase {
                           "the CLI must not be able to open a sign-in page in a browser")
         XCTAssertTrue(open.hasSuffix("/open"), "the stub replaces `open` instead of removing it")
         XCTAssertEqual(value("BROWSER"), "/usr/bin/true")
+        XCTAssertEqual(value("ARGS"), "usage --json")
     }
 
     /// The weekly pool comes back with the CLI in place.
@@ -145,7 +146,7 @@ final class AntigravitySummaryReaderTests: XCTestCase {
         XCTAssertTrue(result.windows.isEmpty)
         let issue = try XCTUnwrap(result.issues["google-antigravity"])
         XCTAssertTrue(issue.contains("sign-in"), "the issue must name the sign-in: \(issue)")
-        XCTAssertTrue(issue.contains("agy"), "the issue must name the command that finishes it: \(issue)")
+        XCTAssertTrue(issue.contains("agy usage --json"), "the issue must identify the quota-only command: \(issue)")
 
         let again = await reader.read()
         XCTAssertNotNil(again.issues["google-antigravity"])

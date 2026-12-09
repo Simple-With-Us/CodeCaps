@@ -145,6 +145,12 @@ final class GlanceRowTests: XCTestCase {
                        "not signed in")
     }
 
+    func testAntigravitySignInIssueNamesTheLocalReader() {
+        XCTAssertEqual(glanceRowStatusText(issue: "Antigravity needs a one-time sign-in.",
+                                           hasWindows: false, providerKey: "google-antigravity"),
+                       "local reader needs sign-in")
+    }
+
     /// A row with a problem must not draw the at-cap verdict:  when the local
     /// read failed, its windows are a copy this Mac did not take, so a cap
     /// drawn from them claims a plan is spent while the account is not
