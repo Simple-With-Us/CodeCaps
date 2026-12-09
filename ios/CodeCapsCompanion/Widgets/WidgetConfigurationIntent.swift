@@ -278,6 +278,9 @@ public struct SelectQuotaIntent: WidgetConfigurationIntent {
     @Parameter(title: "Appearance", default: .brand)
     public var markStyle: WidgetMarkStyle
 
+    @Parameter(title: "Show Platform Names", default: true)
+    public var showsPlatformNames: Bool
+
     @Parameter(title: "Show CodeCaps Logo", default: true)
     public var showsLogo: Bool
 
@@ -297,6 +300,7 @@ public struct SelectQuotaIntent: WidgetConfigurationIntent {
             \.$markStyle
             \.$showsLogo
             \.$headerStyle
+            \.$showsPlatformNames
         }
         #endif
     }

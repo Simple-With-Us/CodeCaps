@@ -315,15 +315,46 @@ import AppIntents
    try verify(standard, columns: 2, cap: 12, mustSee: [12], layout: "two-column")
   }
  }
+ @MainActor static func renderPhoneWidgetNames() throws {
+  let now = Date()
+  let named = SelectQuotaIntent()
+  let compact = SelectQuotaIntent()
+  compact.showsPlatformNames = false
+  let windows = [
+   WidgetWindowItem(id: "5h", label: "5h", cadence: "5h", remainingPercent: 90,
+                    resetAt: now.addingTimeInterval(7200), observedAt: now),
+   WidgetWindowItem(id: "7d", label: "7d", cadence: "7d", remainingPercent: 90,
+                    resetAt: now.addingTimeInterval(216000), observedAt: now)
+  ]
+  let platform = WidgetPlatformItem(id: "minimax", providerKey: "minimax", title: "MiniMax",
+   subtitle: "", remainingPercent: 90, resetAt: nil, windows: windows)
+  let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
+  for (label, intent) in [("named", named), ("logos", compact)] {
+   let entry = CodeCapsWidgetEntry(date: now, platforms: [platform], configuration: intent)
+   precondition(entry.showsPlatformNames == (label == "named"))
+   for width in [292, 338] {
+    let content = OverviewMediumView(entry: entry, usesPhoneRows: true)
+     .frame(width: CGFloat(width), height: 158).background(.white).environment(\.colorScheme, .light)
+    let renderer = ImageRenderer(content: content)
+    guard let image = renderer.cgImage else { fatalError("iPhone widget name mode did not render") }
+    precondition(image.width == width && image.height == 158)
+    try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+     .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-\(label)-\(width).png"))
+   }
+  }
+  print("PASS: iPhone widget preserves names by default and renders logos-only layouts")
+ }
  @MainActor static func main() async throws {
   precondition(NSImage(named: NSImage.Name("provider-openai")) != nil, "provider marks must resolve in native fixtures")
   if ProcessInfo.processInfo.environment["CODECAPS_WIDGET_OVERVIEW_ONLY"] == "1" {
    try renderMacLayouts()
    try renderDenseMacLayouts()
+   try renderPhoneWidgetNames()
    return
   }
   try renderMacLayouts()
   try renderDenseMacLayouts()
+  try renderPhoneWidgetNames()
   try await checkSemantics()
   try renderPhoneRows()
   let now=Date()

@@ -46,6 +46,7 @@ public struct CodeCapsWidgetEntry: TimelineEntry {
 
     public var macLayout: WidgetMacLayout { configuration?.macLayout ?? .standard }
     public var markStyle: WidgetMarkStyle { configuration?.markStyle ?? .brand }
+    public var showsPlatformNames: Bool { configuration?.showsPlatformNames ?? true }
     public var showsLogo: Bool { configuration?.showsLogo ?? true }
     public var headerStyle: WidgetHeaderStyle { configuration?.headerStyle ?? .automatic }
 

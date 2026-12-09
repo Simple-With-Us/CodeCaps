@@ -135,6 +135,7 @@ struct PlanAtCapRow: View {
     var titleFont: CGFloat = 12
     var captionFont: CGFloat = 9
     var percentFont: CGFloat = 12
+    var showsPlatformName = true
 
     private var captionToken: String {
         window.cadenceToken.isEmpty ? window.label : window.cadenceToken
@@ -144,6 +145,18 @@ struct PlanAtCapRow: View {
     static let label = "At Cap"
 
     var body: some View {
+        if !showsPlatformName {
+            HStack(spacing: 5) {
+                ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: markSize)
+                Text(WidgetPresentation.capCountdownText(window: window, now: Date()))
+                    .font(.system(size: captionFont, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(platform.title): at cap. \(window.resetCaption())")
+        } else {
         #if os(macOS)
         HStack(spacing: 5) {
             if showMark {
@@ -192,6 +205,7 @@ struct PlanAtCapRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(platform.title): at cap. \(window.resetCaption())")
         #endif
+        }
     }
 }
 
@@ -309,6 +323,7 @@ struct PlanBarRow: View {
     /// Forwarded to WidgetMeterRow; the small widget sets both false.
     var showsCountdown: Bool = true
     var showsCadenceToken: Bool = true
+    var showsPlatformName = true
 
     /// The bar's own source, so the caption names the window it came from
     /// rather than the plan's aggregate.
@@ -352,7 +367,8 @@ struct PlanBarRow: View {
                 markSize: markSize,
                 titleFont: titleFont,
                 captionFont: captionFont,
-                percentFont: percentFont
+                percentFont: percentFont,
+                showsPlatformName: showsPlatformName
             )
         } else if quotasPerProvider == .twoIfAvailable, let pair = platform.dualWindows() {
             PlanDualBarRow(
@@ -366,6 +382,18 @@ struct PlanBarRow: View {
                 percentFont: percentFont,
                 barHeight: barHeight
             )
+        } else if usesMeterLayout && !showsPlatformName {
+            HStack(spacing: 5) {
+                ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: markSize)
+                WidgetMeterRow(
+                    window: shown.window, fallbackPercent: percent,
+                    fallbackCountdown: platform.countdown(), isMasked: platform.isMasked,
+                    captionFont: captionFont, percentFont: percentFont, barHeight: barHeight + 1,
+                    showsCountdown: showsCountdown, showsCadenceToken: showsCadenceToken
+                )
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(platform.title): \(captionToken) \(shown.window?.displayPercent ?? WidgetPresentation.displayPercent(percent: percent, isMasked: platform.isMasked)), resets in \(captionReset)")
         } else if usesMeterLayout {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
@@ -498,6 +526,7 @@ struct PhoneWidgetPlanRow: View {
     let quotasPerProvider: WidgetQuotasPerProvider
     let detailScope: String?
     let now: Date
+    var showsPlatformName = true
 
     private var title: String {
         switch platform.providerKey {
@@ -540,37 +569,40 @@ struct PhoneWidgetPlanRow: View {
         HStack(spacing: 7) {
             HStack(spacing: 4) {
                 ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: 14)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 11, weight: .semibold))
-                    if let subtitle {
-                        Text(subtitle).font(.system(size: 8)).foregroundStyle(.secondary)
+                if showsPlatformName {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title).font(.system(size: 11, weight: .semibold))
+                        if let subtitle {
+                            Text(subtitle).font(.system(size: 8)).foregroundStyle(.secondary)
+                        }
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.76)
             }
-            .frame(width: 90, alignment: .leading)
-            .accessibilityElement(children: .combine)
+            .frame(width: showsPlatformName ? 90 : 16, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(subtitle.map { "\(title), \($0)" } ?? title)
 
             if let cap = platform.atCapWindow(now: now) {
                 HStack(alignment: .top, spacing: 6) {
                     capStatus(cap)
                     if let extra = confirmedExtra {
-                        PhoneWidgetMeter(window: extra, now: now)
+                        PhoneWidgetMeter(window: extra, now: now, usesLargerBar: !showsPlatformName)
                     }
                 }
                 .frame(maxWidth: .infinity)
             } else if quotasPerProvider == .twoIfAvailable, let pair = platform.overviewPair(now: now) {
                 HStack(alignment: .top, spacing: 6) {
-                    PhoneWidgetMeter(window: pair.window1, now: now)
-                    PhoneWidgetMeter(window: pair.window2, now: now)
+                    PhoneWidgetMeter(window: pair.window1, now: now, usesLargerBar: !showsPlatformName)
+                    PhoneWidgetMeter(window: pair.window2, now: now, usesLargerBar: !showsPlatformName)
                 }
                 .frame(maxWidth: .infinity)
             } else if let window = platform.controllingWindow(pick) {
                 HStack(alignment: .top, spacing: 6) {
-                    PhoneWidgetMeter(window: window, now: now)
+                    PhoneWidgetMeter(window: window, now: now, usesLargerBar: !showsPlatformName)
                     if let extra = confirmedExtra, extra.isCountOnly, extra.id != window.id {
-                        PhoneWidgetMeter(window: extra, now: now)
+                        PhoneWidgetMeter(window: extra, now: now, usesLargerBar: !showsPlatformName)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -594,6 +626,7 @@ struct PhoneWidgetPlanRow: View {
 private struct PhoneWidgetMeter: View {
     let window: WidgetWindowItem
     let now: Date
+    var usesLargerBar = false
     @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
 
     private var fraction: Double? {
@@ -634,7 +667,7 @@ private struct PhoneWidgetMeter: View {
                                     color: WidgetPresentation.quotaBarRemainingColor,
                                     elapsedFraction: window.elapsedFraction(now: now),
                                     hasReading: true,
-                                    height: 6)
+                                    height: usesLargerBar ? 7 : 6)
                     .frame(minWidth: 7)
                 } else {
                     Spacer(minLength: 0)
@@ -774,6 +807,7 @@ struct PlanGrid: View {
     var horizontalSpacing: CGFloat = 12
     var detailScope: String? = nil
     var usesPhoneRows = false
+    var showsPlatformNames = true
     var usesMacOverview = false
     var compactMac = false
     var now = Date()
@@ -820,7 +854,7 @@ struct PlanGrid: View {
                 ForEach(platforms) { platform in
                     if platform.id != platforms.first?.id { Divider().opacity(0.5) }
                     PhoneWidgetPlanRow(platform: platform, pick: pick, quotasPerProvider: quotasPerProvider,
-                                       detailScope: detailScope, now: now)
+                                       detailScope: detailScope, now: now, showsPlatformName: showsPlatformNames)
                 }
             }
         } else if columns <= 1 {
@@ -894,7 +928,8 @@ struct PlanGrid: View {
                         titleFont: titleFont,
                         captionFont: captionFont,
                         percentFont: percentFont,
-                        barHeight: barHeight
+                        barHeight: barHeight,
+                        showsPlatformName: showsPlatformNames
                     )
                 }
             }

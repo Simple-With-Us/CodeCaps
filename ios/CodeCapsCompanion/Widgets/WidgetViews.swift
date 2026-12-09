@@ -373,7 +373,8 @@ struct OverviewSmallView: View {
             barHeight: 3.5,
             usesMeterLayout: true,
             showsCountdown: false,
-            showsCadenceToken: false
+            showsCadenceToken: false,
+            showsPlatformName: !prefersPhoneOverviewRows || entry.showsPlatformNames
         )
         if entry.detailLevel == .compact {
             bar
@@ -464,6 +465,7 @@ struct OverviewMediumView: View {
                     spacing: 7,
                     horizontalSpacing: 12,
                     usesPhoneRows: usesPhoneRows,
+                    showsPlatformNames: !usesPhoneRows || entry.showsPlatformNames,
                     usesMacOverview: !usesPhoneRows,
                     compactMac: compactMac,
                     now: entry.date
@@ -523,6 +525,7 @@ struct OverviewLargeView: View {
                     horizontalSpacing: 14,
                     detailScope: !usesPhoneRows || entry.detailLevel == .compact ? nil : entry.detailScope,
                     usesPhoneRows: usesPhoneRows,
+                    showsPlatformNames: !usesPhoneRows || entry.showsPlatformNames,
                     usesMacOverview: !usesPhoneRows,
                     compactMac: compactMac,
                     now: entry.date
