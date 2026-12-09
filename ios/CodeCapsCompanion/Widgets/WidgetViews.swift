@@ -18,6 +18,50 @@ private var prefersPhoneOverviewRows: Bool {
     #endif
 }
 
+private struct WidgetMarkStyleKey: EnvironmentKey {
+    static let defaultValue: WidgetMarkStyle = .brand
+}
+
+private struct WidgetShowsLogoKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var codeCapsWidgetMarkStyle: WidgetMarkStyle {
+        get { self[WidgetMarkStyleKey.self] }
+        set { self[WidgetMarkStyleKey.self] = newValue }
+    }
+    var codeCapsWidgetShowsLogo: Bool {
+        get { self[WidgetShowsLogoKey.self] }
+        set { self[WidgetShowsLogoKey.self] = newValue }
+    }
+}
+
+struct WidgetAppearance: ViewModifier {
+    let entry: CodeCapsWidgetEntry
+    @Environment(\.colorScheme) private var systemScheme
+
+    func body(content: Content) -> some View {
+        let scheme: ColorScheme = switch entry.markStyle {
+        case .monochromeLight: .light
+        case .monochromeDark: .dark
+        default: systemScheme
+        }
+        content
+            .environment(\.codeCapsWidgetMarkStyle, entry.markStyle)
+            .environment(\.codeCapsWidgetShowsLogo, entry.showsLogo)
+            .environment(\.colorScheme, scheme)
+    }
+
+    static func background(for style: WidgetMarkStyle) -> Color {
+        switch style {
+        case .monochromeLight: return Color(white: 0.97)
+        case .monochromeDark: return Color(white: 0.11)
+        default: return WidgetColors.background
+        }
+    }
+}
+
 enum WidgetColors {
     static var background: Color {
         #if canImport(UIKit)
@@ -61,6 +105,7 @@ struct ProviderMarkView: View {
     /// star (a template asset, so it follows Light and Dark).
     var itemId: String? = nil
     let size: CGFloat
+    @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
 
     init(providerKey: String, itemId: String? = nil, size: CGFloat) {
         self.providerKey = providerKey
@@ -71,13 +116,15 @@ struct ProviderMarkView: View {
     var body: some View {
         if let custom = customMarkImage() {
             custom
+                .renderingMode(markStyle == .brand ? .original : .template)
                 .resizable()
+                .foregroundStyle(.primary)
                 .scaledToFit()
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
         } else if let asset = assetName(for: providerKey), let image = bundledImage(named: asset) {
             image
-                .renderingMode(asset == "provider-zai" ? .template : .original)
+                .renderingMode(markStyle != .brand || asset == "provider-zai" ? .template : .original)
                 .resizable()
                 .scaledToFit()
                 .foregroundStyle(.primary)
@@ -157,6 +204,7 @@ struct MiniProgressBar: View {
     var height: CGFloat = 4
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
 
     var body: some View {
         GeometryReader { proxy in
@@ -174,12 +222,12 @@ struct MiniProgressBar: View {
                     HStack(spacing: 0) {
                         if usedW > 0 {
                             Rectangle()
-                                .fill(Color(red: 0.86, green: 0.22, blue: 0.22))
+                                .fill(markStyle == .brand ? Color(red: 0.86, green: 0.22, blue: 0.22) : Color.primary.opacity(0.30))
                                 .frame(width: usedW)
                         }
                         if remW > 0 {
                             Rectangle()
-                                .fill(color)
+                                .fill(markStyle == .brand ? color : Color.primary.opacity(0.76))
                                 .frame(width: remW)
                         }
                     }
@@ -251,10 +299,11 @@ struct WidgetEmptyStateView: View {
 struct WidgetHeaderView: View {
     var markSize: CGFloat = 14
     var trailing: String?
+    var showsLogo = true
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
-            CodeCapsMarkView(size: markSize)
+            if showsLogo { CodeCapsMarkView(size: markSize) }
             Spacer(minLength: 0)
             if let trailing, !trailing.isEmpty {
                 Text(trailing)
@@ -262,6 +311,39 @@ struct WidgetHeaderView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
+        }
+    }
+}
+
+extension CodeCapsWidgetEntry {
+    func headerCaption(default automatic: WidgetHeaderStyle, shown: Int) -> String? {
+        let mode = headerStyle == .automatic ? automatic : headerStyle
+        switch mode {
+        case .updatedTime:
+            guard let lastUpdated, lastUpdated <= date, lastUpdated <= Date() else { return nil }
+            let time = DateFormatter.localizedString(from: lastUpdated, dateStyle: .none, timeStyle: .short)
+            return "Updated \(time)"
+        case .trackedCount:
+            if shown < platforms.count { return "\(shown) of \(platforms.count) Tracked" }
+            return platforms.count == 1 ? "1 Tracked Plan" : "\(platforms.count) Tracked Plans"
+        case .automatic, .none:
+            return nil
+        }
+    }
+}
+
+private struct OverviewHeader: View {
+    let entry: CodeCapsWidgetEntry
+    let automatic: WidgetHeaderStyle
+    let shown: Int
+    let size: CGFloat
+    var divider = true
+
+    var body: some View {
+        let caption = entry.headerCaption(default: automatic, shown: shown)
+        if entry.showsLogo || caption != nil {
+            WidgetHeaderView(markSize: size, trailing: caption, showsLogo: entry.showsLogo)
+            if divider { Divider().opacity(0.5) }
         }
     }
 }
@@ -293,7 +375,8 @@ struct OverviewSmallView: View {
             barHeight: 3.5,
             usesMeterLayout: true,
             showsCountdown: false,
-            showsCadenceToken: false
+            showsCadenceToken: false,
+            showsPlatformName: !prefersPhoneOverviewRows || entry.showsPlatformNames
         )
         if entry.detailLevel == .compact {
             bar
@@ -322,7 +405,7 @@ struct OverviewSmallView: View {
             // No duration labels or countdowns on the rows; one tap reveals
             // the 5h/7d windows with the time remaining (owner 2026-11-09).
             VStack(alignment: .leading, spacing: 7) {
-                WidgetHeaderView(markSize: 13)
+                OverviewHeader(entry: entry, automatic: .none, shown: displayed.count, size: 13, divider: false)
 
                 Spacer(minLength: 0)
 
@@ -343,6 +426,8 @@ struct OverviewSmallView: View {
 // MARK: - Overview Medium View
 
 struct OverviewMediumView: View {
+    static let automaticHeader: WidgetHeaderStyle = .trackedCount
+
     let entry: CodeCapsWidgetEntry
     var pick: WidgetWindowPick = .mostUrgent
     var columns: Int = 1
@@ -352,7 +437,9 @@ struct OverviewMediumView: View {
     /// A row is now three lines tall (title, bar, caption), so one plan per row
     /// gets fewer rows than two per row does.  Both counts stay inside the
     /// medium widget's height with room to spare.
-    private var cap: Int { columns >= 2 ? 4 : 3 }
+    private var compactMac: Bool { !usesPhoneRows && entry.macLayout == .compact }
+    private var effectiveColumns: Int { compactMac ? 1 : columns }
+    private var cap: Int { compactMac ? 4 : (effectiveColumns >= 2 ? 4 : 3) }
 
     private var displayed: [WidgetPlatformItem] {
         Array(entry.platforms.prefix(cap))
@@ -367,18 +454,11 @@ struct OverviewMediumView: View {
             .padding(14)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                WidgetHeaderView(
-                    markSize: 15,
-                    trailing: entry.lastUpdated.map {
-                        DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short)
-                    }
-                )
-
-                Divider().opacity(0.5)
+                OverviewHeader(entry: entry, automatic: Self.automaticHeader, shown: displayed.count, size: 15)
 
                 PlanGrid(
                     platforms: displayed,
-                    columns: columns,
+                    columns: effectiveColumns,
                     pick: pick,
                     quotasPerProvider: quotasPerProvider,
                     markSize: 15,
@@ -389,6 +469,9 @@ struct OverviewMediumView: View {
                     spacing: 7,
                     horizontalSpacing: 12,
                     usesPhoneRows: usesPhoneRows,
+                    showsPlatformNames: !usesPhoneRows || entry.showsPlatformNames,
+                    usesMacOverview: !usesPhoneRows,
+                    compactMac: compactMac,
                     now: entry.date
                 )
 
@@ -410,19 +493,12 @@ struct OverviewLargeView: View {
 
     /// Seven rows one per row, twelve two per row.  The header dropped the app
     /// name for the mark, which is what paid for the extra row.
-    private var cap: Int { columns >= 2 ? 12 : 6 }
+    private var compactMac: Bool { !usesPhoneRows && entry.macLayout == .compact }
+    private var effectiveColumns: Int { compactMac ? 1 : columns }
+    private var cap: Int { compactMac ? 9 : (effectiveColumns >= 2 ? 12 : 6) }
 
     private var displayed: [WidgetPlatformItem] {
         Array(entry.platforms.prefix(cap))
-    }
-
-    /// "8 Tracked Plans" when every tracked plan fits, and "7 Of 8 Tracked" when
-    /// the size ran out of room.  Saying "8" above seven rows is the same class
-    /// of unexplained number the caption rows exist to remove.
-    private var countCaption: String {
-        let tracked = entry.platforms.count
-        guard tracked > displayed.count else { return "\(tracked) Tracked Plans" }
-        return "\(displayed.count) Of \(tracked) Tracked"
     }
 
     var body: some View {
@@ -432,21 +508,16 @@ struct OverviewLargeView: View {
                 subtitle: "Open CodeCaps on your Mac or iPhone to see your plans."
             )
             .padding(14)
-        } else if let selected = entry.selectedDetail, entry.detailLevel != .compact {
+        } else if usesPhoneRows, let selected = entry.selectedDetail, entry.detailLevel != .compact {
             WidgetPlanDetailView(platform: selected, entry: entry)
                 .padding(14)
         } else {
             VStack(alignment: .leading, spacing: 7) {
-                WidgetHeaderView(
-                    markSize: 16,
-                    trailing: countCaption
-                )
-
-                Divider().opacity(0.5)
+                OverviewHeader(entry: entry, automatic: .trackedCount, shown: displayed.count, size: 16)
 
                 PlanGrid(
                     platforms: displayed,
-                    columns: columns,
+                    columns: effectiveColumns,
                     pick: pick,
                     quotasPerProvider: quotasPerProvider,
                     markSize: 16,
@@ -456,8 +527,11 @@ struct OverviewLargeView: View {
                     barHeight: 4,
                     spacing: 6,
                     horizontalSpacing: 14,
-                    detailScope: entry.detailLevel == .compact ? nil : entry.detailScope,
+                    detailScope: !usesPhoneRows || entry.detailLevel == .compact ? nil : entry.detailScope,
                     usesPhoneRows: usesPhoneRows,
+                    showsPlatformNames: !usesPhoneRows || entry.showsPlatformNames,
+                    usesMacOverview: !usesPhoneRows,
+                    compactMac: compactMac,
                     now: entry.date
                 )
 
@@ -501,7 +575,7 @@ struct ProviderFocusView: View {
     }
 
     private var statusColor: Color {
-        WidgetPresentation.statusColor(percent: shownPercent, isMasked: shownMasked)
+        entry.markStyle == .brand ? WidgetPresentation.statusColor(percent: shownPercent, isMasked: shownMasked) : .primary
     }
 
     private var captionToken: String {
@@ -622,7 +696,7 @@ struct ProviderFocusView: View {
 
     private func mediumFocusView(for platform: WidgetPlatformItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            WidgetHeaderView(markSize: 15)
+            OverviewHeader(entry: entry, automatic: .none, shown: 1, size: 15, divider: false)
 
             HStack(alignment: .top, spacing: 14) {
                 // Left: Gauge, or the cap in the gauge's own slot.
@@ -852,13 +926,11 @@ struct AccessoryView: View {
                             hasReading: !platform.isMasked && platform.remainingPercent?.isFinite == true,
                             height: 4
                         )
+                        let cadence = WidgetPresentation.shortCadence(cadence: platform.subtitle, label: platform.title)
                         WindowCaptionRow(
                             caption: platform.controllingWindow(entry.windowPick)?.caption
                                 ?? .withoutQualifier(
-                                    token: WidgetPresentation.shortCadence(
-                                        cadence: platform.subtitle,
-                                        label: platform.title
-                                    ),
+                                    token: cadence,
                                     resetCaption: platform.resetCaption(),
                                     compactResetCaption: platform.countdown()
                                 ),

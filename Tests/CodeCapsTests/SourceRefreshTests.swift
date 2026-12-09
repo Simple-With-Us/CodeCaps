@@ -294,8 +294,8 @@ final class SourceRefreshTests: XCTestCase {
         let rest = source[start.upperBound...]
         let end = try XCTUnwrap(rest.range(of: "\n    private func "))
         let body = rest[rest.startIndex..<end.lowerBound]
-        XCTAssertTrue(body.contains("localProviders"),
-                      "the publisher drops a fleet copy of a provider this Mac reads itself")
+        XCTAssertTrue(body.contains("QuotaLocalScope.providers(withReadings: self.localWindows)"),
+                      "settings metadata alone must not suppress fleet readings from the widget")
         XCTAssertTrue(body.contains("isOwnPush"),
                       "the publisher keeps this Mac's own window")
     }

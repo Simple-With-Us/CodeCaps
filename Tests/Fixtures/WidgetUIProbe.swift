@@ -177,8 +177,215 @@ import AppIntents
   try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to:
    URL(fileURLWithPath: "\(ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory())/companion-accessibility.png"))
  }
+ @MainActor static func renderMacLayouts() throws {
+  let macStandard = SelectQuotaIntent()
+  macStandard.headerStyle = .trackedCount
+  let macCompact = SelectQuotaIntent()
+  macCompact.macLayout = .compact
+  macCompact.markStyle = .monochromeDark
+  macCompact.showsLogo = false
+  macCompact.headerStyle = .none
+  let now = Date()
+  func quota(_ id: String, _ cadence: String, _ value: Double, _ interval: TimeInterval) -> WidgetWindowItem {
+   .init(id: id, label: cadence, cadence: cadence, remainingPercent: value,
+         resetAt: now.addingTimeInterval(interval), isExhausted: value == 0, observedAt: now)
+  }
+  func plan(_ id: String, _ title: String, _ windows: [WidgetWindowItem]) -> WidgetPlatformItem {
+   .init(id: id, providerKey: id, title: title, subtitle: "", remainingPercent: windows.first?.remainingPercent,
+         resetAt: windows.first?.resetAt, windows: windows)
+  }
+  let macPlatforms = [
+   plan("minimax", "MiniMax", [quota("mm-5h", "5h", 99, 14_400), quota("mm-7d", "7d", 84, 435_000)]),
+   plan("muse-code", "Muse Code", [quota("mc-7d", "7d", 81, 86_000)]),
+   plan("codex", "Codex", [quota("codex-7d", "7d", 0, 36_780)]),
+   plan("muse-assist", "Muse Assist", [quota("ma-7d", "7d", 30, 54_000),
+    WidgetWindowItem(id: "ma-extra", label: "Extra allowance", cadence: "", remainingPercent: 82, resetAt: nil,
+                     observedAt: now, isExtraAllowance: true)])
+  ]
+  let macStandardEntry = CodeCapsWidgetEntry(date: now, platforms: macPlatforms, lastUpdated: now, configuration: macStandard)
+  let macCompactEntry = CodeCapsWidgetEntry(date: now, platforms: macPlatforms, lastUpdated: now, configuration: macCompact)
+  let futureEntry = CodeCapsWidgetEntry(date: now, platforms: macPlatforms, lastUpdated: now.addingTimeInterval(60))
+  precondition(futureEntry.headerCaption(default: .updatedTime, shown: 3) == nil)
+  precondition(macStandardEntry.headerCaption(default: .none, shown: 0) == "0 of \(macPlatforms.count) Tracked")
+  precondition(macCompactEntry.headerCaption(default: .updatedTime, shown: 3) == nil)
+  for width: CGFloat in [292, 338] {
+   let standard = OverviewMediumView(entry: macStandardEntry, usesPhoneRows: false).frame(width: width, height: 158)
+   precondition(ImageRenderer(content: standard).cgImage != nil)
+  }
+  let macGallery = HStack(alignment: .top, spacing: 12) {
+   OverviewMediumView(entry: macStandardEntry, usesPhoneRows: false).frame(width: 338, height: 158)
+    .background(WidgetAppearance.background(for: macStandardEntry.markStyle))
+   OverviewLargeView(entry: macCompactEntry, usesPhoneRows: false).frame(width: 338, height: 354)
+    .modifier(WidgetAppearance(entry: macCompactEntry))
+    .background(WidgetAppearance.background(for: macCompactEntry.markStyle))
+  }
+  let macRenderer = ImageRenderer(content: macGallery)
+  guard let macImage = macRenderer.cgImage else { fatalError("Mac layouts render unavailable") }
+  try NSBitmapImageRep(cgImage: macImage).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
+    "\(ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory())/widget-gallery-mac-layouts.png"))
+
+  print("PASS: Mac standard and compact widget layouts; header and future timestamp policy")
+ }
+ @MainActor static func renderDenseMacLayouts() throws {
+  let now = Date()
+  let compact = SelectQuotaIntent(); compact.macLayout = .compact; compact.headerStyle = .none
+  let standard = SelectQuotaIntent(); standard.macLayout = .standard; standard.headerStyle = .none
+  let providerKeys = ["minimax", "anthropic", "openai", "muse-code", "muse-assist",
+     "google-antigravity", "zai", "github-copilot", "cursor", "grok-bot", "xai", "grok",
+     "kimi", "alibaba-token-plan", "azure-openai"]
+  let platforms = providerKeys.enumerated().map { index, key -> WidgetPlatformItem in
+   func window(_ cadence: String, _ pct: Double) -> WidgetWindowItem {
+    WidgetWindowItem(id: "\(key):\(cadence)", label: cadence, cadence: cadence,
+     remainingPercent: pct, resetAt: now.addingTimeInterval(cadence == "5h" ? 5_400 : 53_760),
+     isExhausted: pct == 0, observedAt: now)
+   }
+   let weekly = window("7d", index == 7 ? 0 : Double(80 - index))
+   let windows = [0, 1, 5, 6].contains(index) ? [window("5h", 90), weekly] : [weekly]
+   return WidgetPlatformItem(id: key, providerKey: key, title: key, subtitle: "", remainingPercent: weekly.remainingPercent,
+    resetAt: weekly.resetAt, windows: windows)
+  }
+  precondition(platforms.count == 15)
+  precondition(platforms[6].dualWindows() != nil, "row 7 must exercise a pair")
+  precondition(platforms[7].atCapWindow(now: now) != nil, "row 8 must exercise cap text")
+  precondition(platforms[8].dualWindows() == nil && platforms[8].atCapWindow(now: now) == nil,
+               "row 9 must exercise the aligned single meter")
+  struct Pixels {
+   let image: CGImage
+   let rgba: [UInt8]
+   var width: Int { image.width }
+   var height: Int { image.height }
+   init(_ image: CGImage) {
+    self.image = image
+    let row = image.width * 4
+    var bytes = [UInt8](repeating: 0, count: row * image.height)
+    bytes.withUnsafeMutableBytes { raw in
+     let context = CGContext(data: raw.baseAddress, width: image.width, height: image.height,
+      bitsPerComponent: 8, bytesPerRow: row, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+     context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    }
+    rgba = bytes
+   }
+   func delta(from other: Pixels) -> (count: Int, minY: Int, maxY: Int) {
+    precondition(width == other.width && height == other.height)
+    var count = 0, minY = height, maxY = -1
+    for offset in stride(from: 0, to: rgba.count, by: 4) where
+     rgba[offset] != other.rgba[offset] || rgba[offset + 1] != other.rgba[offset + 1]
+     || rgba[offset + 2] != other.rgba[offset + 2] || rgba[offset + 3] != other.rgba[offset + 3] {
+     let y = offset / (width * 4)
+     count += 1; minY = min(minY, y); maxY = max(maxY, y)
+    }
+    return (count, minY, maxY)
+   }
+  }
+  func render(_ count: Int, _ configuration: SelectQuotaIntent, columns: Int, width: Int, height: Int) -> Pixels {
+   let entry = CodeCapsWidgetEntry(date: now, platforms: Array(platforms.prefix(count)), configuration: configuration)
+   let widget = OverviewLargeView(entry: entry, columns: columns, usesPhoneRows: false)
+    .frame(width: CGFloat(width), height: CGFloat(height), alignment: .top)
+    .clipped().background(Color.white).environment(\.colorScheme, .light)
+   let renderer = ImageRenderer(content: widget)
+   renderer.scale = 1
+   guard let image = renderer.cgImage else { fatalError("dense Mac widget did not render") }
+   precondition(image.width == width && image.height == height)
+   return Pixels(image)
+  }
+  let height = 354
+  for width in [292, 338] {
+   func verify(_ configuration: SelectQuotaIntent, columns: Int, cap: Int, mustSee: [Int], layout: String) throws {
+    let full = render(15, configuration, columns: columns, width: width, height: height)
+    let capped = render(cap, configuration, columns: columns, width: width, height: height)
+    precondition(full.delta(from: capped).count == 0, "\(layout) should show exactly \(cap) of 15 rows")
+    for row in mustSee {
+     let atSize = render(row, configuration, columns: columns, width: width, height: height)
+      .delta(from: render(row - 1, configuration, columns: columns, width: width, height: height))
+     let tall = render(row, configuration, columns: columns, width: width, height: height + 80)
+      .delta(from: render(row - 1, configuration, columns: columns, width: width, height: height + 80))
+     precondition(atSize.count > 30 && atSize.minY >= 3 && atSize.maxY < height - 3,
+                  "\(layout) row \(row) must paint inside the visible \(width)x\(height) canvas")
+     precondition(atSize.count == tall.count && atSize.maxY - atSize.minY == tall.maxY - tall.minY,
+                  "\(layout) row \(row) at \(width)x\(height) is clipped or compressed versus the taller canvas (\(atSize), \(tall))")
+     print("PASS: \(layout) \(width)x\(height), row \(row) changes \(atSize.count) pixels in y=\(atSize.minY)...\(atSize.maxY), equal to taller canvas")
+    }
+    let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
+    try NSBitmapImageRep(cgImage: full.image).representation(using: .png, properties: [:])!
+     .write(to: URL(fileURLWithPath: "\(directory)/widget-mac-dense-\(layout)-\(width).png"))
+   }
+   try verify(compact, columns: 1, cap: 9, mustSee: [7, 8, 9], layout: "compact")
+   try verify(standard, columns: 1, cap: 6, mustSee: [6], layout: "standard")
+   try verify(standard, columns: 2, cap: 12, mustSee: [12], layout: "two-column")
+  }
+ }
+ @MainActor static func renderPhoneWidgetNames() throws {
+  let now = Date()
+  let named = SelectQuotaIntent()
+  let compact = SelectQuotaIntent()
+  compact.showsPlatformNames = false
+  let windows = [
+   WidgetWindowItem(id: "5h", label: "5h", cadence: "5h", remainingPercent: 90,
+                    resetAt: now.addingTimeInterval(7200), observedAt: now),
+   WidgetWindowItem(id: "7d", label: "7d", cadence: "7d", remainingPercent: 90,
+                    resetAt: now.addingTimeInterval(216000), observedAt: now)
+  ]
+  let platform = WidgetPlatformItem(id: "minimax", providerKey: "minimax", title: "MiniMax",
+   subtitle: "", remainingPercent: 90, resetAt: nil, windows: windows)
+  let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
+  for (label, intent) in [("named", named), ("logos", compact)] {
+   let entry = CodeCapsWidgetEntry(date: now, platforms: [platform], configuration: intent)
+   precondition(entry.showsPlatformNames == (label == "named"))
+   for width in [292, 338] {
+    let content = OverviewMediumView(entry: entry, usesPhoneRows: true)
+     .frame(width: CGFloat(width), height: 158).background(.white).environment(\.colorScheme, .light)
+    let renderer = ImageRenderer(content: content)
+    guard let image = renderer.cgImage else { fatalError("iPhone widget name mode did not render") }
+    precondition(image.width == width && image.height == 158)
+    try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+     .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-\(label)-\(width).png"))
+   }
+  }
+  print("PASS: iPhone widget preserves names by default and renders logos-only layouts")
+ }
+ @MainActor static func renderAutomaticWidgetHeader() throws {
+  let date = Date(timeIntervalSince1970: 1_790_013_600)
+  let observed = date.addingTimeInterval(-165)
+  let reset = date.addingTimeInterval(9_180)
+  let window = WidgetWindowItem(id: "weekly", label: "7d", cadence: "7d", remainingPercent: 0,
+                                resetAt: reset, isExhausted: true, observedAt: observed)
+  let platform = WidgetPlatformItem(id: "openai", providerKey: "openai", title: "Codex", subtitle: "",
+                                    remainingPercent: 0, resetAt: reset, windows: [window])
+  let update = SelectQuotaIntent()
+  update.headerStyle = .updatedTime
+  let defaultEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed)
+  let explicitEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed, configuration: update)
+  let automatic = OverviewMediumView.automaticHeader
+  precondition(defaultEntry.headerCaption(default: automatic, shown: 1) == "1 Tracked Plan")
+  let label = DateFormatter.localizedString(from: observed, dateStyle: .none, timeStyle: .short)
+  precondition(explicitEntry.headerCaption(default: automatic, shown: 1) == "Updated \(label)")
+  precondition(label != DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short))
+  let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
+  for phone in [false, true] {
+   for (kind, entry) in [("default", defaultEntry), ("updated", explicitEntry)] {
+    let contents = OverviewMediumView(entry: entry, usesPhoneRows: phone)
+     .frame(width: 338, height: 158).background(.white).environment(\.colorScheme, .light)
+    guard let image = ImageRenderer(content: contents).cgImage else { fatalError("medium header did not render") }
+    try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+     .write(to: URL(fileURLWithPath: "\(directory)/header-\(phone ? "iphone" : "mac")-\(kind).png"))
+   }
+  }
+  print("PASS: default medium headers show tracked count; only explicit choice shows labeled update time")
+ }
  @MainActor static func main() async throws {
   precondition(NSImage(named: NSImage.Name("provider-openai")) != nil, "provider marks must resolve in native fixtures")
+  if ProcessInfo.processInfo.environment["CODECAPS_WIDGET_OVERVIEW_ONLY"] == "1" {
+   try renderMacLayouts()
+   try renderDenseMacLayouts()
+   try renderPhoneWidgetNames()
+   try renderAutomaticWidgetHeader()
+   return
+  }
+  try renderMacLayouts()
+  try renderDenseMacLayouts()
+  try renderPhoneWidgetNames()
+  try renderAutomaticWidgetHeader()
   try await checkSemantics()
   try renderPhoneRows()
   let now=Date()

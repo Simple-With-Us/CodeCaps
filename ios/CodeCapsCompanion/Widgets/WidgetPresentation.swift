@@ -135,8 +135,8 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     /// Whether this window's reading is newer than another's, so the fresher
     /// one wins the place in a row.
     public func isFresher(than other: WidgetWindowItem, now: Date = Date()) -> Bool {
-        let mineFresh = QuotaFreshnessRule.isFresh(observedAt: observedAt, resetAt: resetAt, now: now)
-        let theirsFresh = QuotaFreshnessRule.isFresh(observedAt: other.observedAt, resetAt: other.resetAt, now: now)
+        let mineFresh = isFresh(now: now)
+        let theirsFresh = other.isFresh(now: now)
         if mineFresh != theirsFresh { return mineFresh }
         return (observedAt ?? .distantPast) > (other.observedAt ?? .distantPast)
     }
@@ -485,6 +485,19 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// Muse Assist Extra is a second allowance even if the feed gives
+    /// an absolute count rather than a percentage.  Never invent a missing
+    /// reading or override an explicit widget quota selection.
+    func overviewPair(now: Date) -> (window1: WidgetWindowItem, window2: WidgetWindowItem)? {
+        if providerKey == "muse-assist", !usesExplicitQuotaSelection,
+           let main = primaryWindows.first(where: { !$0.isExtraAllowance && !$0.isMasked }),
+           let extra = windows.first(where: { $0.isExtraAllowance && !$0.isMasked
+               && ($0.remainingPercent != nil || $0.absoluteRemaining != nil) }) {
+            return (main, extra)
+        }
+        return dualWindows(now: now)
+    }
+
     /// The pair of windows that represent this plan when a row displays two quota bars side by side.
     ///
     /// The pair is chosen by the shared rule (`QuotaWindowPairing.meterPair`),
@@ -620,6 +633,12 @@ public enum WidgetPresentation {
         // integer conversion (native probe, PR #367).
         guard let percent, percent.isFinite else { return "—" }
         return "\(Int(min(100, max(0, percent)).rounded()))%"
+    }
+
+    static func capCountdownText(window: WidgetWindowItem, now: Date) -> String {
+        let cadence = QuotaWindowVocabulary.standardCadence(windowToken: window.rawWindowToken ?? window.cadence,
+                                                           label: window.label, resetAt: window.resetAt)
+        return QuotaWindowVocabulary.atCapSummary(cadence: cadence, resetAt: window.resetAt, now: now)
     }
 
     public static func statusColor(percent: Double?, isMasked: Bool) -> Color {
@@ -1142,7 +1161,7 @@ public enum WidgetPresentation {
 
             if let item = consolidateAntigravityPool(
                 poolKey: "third-party",
-                title: "3rd-Party",
+                title: "Third-Party",
                 windows: thirdPartyWindows,
                 now: now,
                 iconHint: "antigravity",

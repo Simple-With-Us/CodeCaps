@@ -30,6 +30,40 @@ final class WidgetParseContractTests: XCTestCase {
         return value
     }
 
+    func testConfirmedMuseReadingOutranksAStaleNewerReadingWithoutMovingObservation() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let oldDate = now.addingTimeInterval(-7200)
+        let reset = now.addingTimeInterval(7200)
+        let confirmed = WidgetWindowItem(id: "old", label: "Weekly cap", cadence: "7d",
+                                         remainingPercent: 81, resetAt: reset, observedAt: oldDate,
+                                         confirmedAt: now.addingTimeInterval(-60))
+        let stale = WidgetWindowItem(id: "new", label: "Weekly cap", cadence: "7d",
+                                    remainingPercent: 22, resetAt: reset, observedAt: now.addingTimeInterval(-3600))
+        XCTAssertTrue(confirmed.isFresher(than: stale, now: now))
+        XCTAssertFalse(stale.isFresher(than: confirmed, now: now))
+        XCTAssertEqual(confirmed.observedAt, oldDate)
+    }
+
+    func testMuseOverviewPairCanShowCountOnlyExtraButHonorsExplicitSelection() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let weekly = WidgetWindowItem(id: "weekly", label: "Weekly cap", cadence: "7d",
+                                     remainingPercent: 0, resetAt: now.addingTimeInterval(36_780),
+                                     observedAt: now, isExtraAllowance: false)
+        let extra = WidgetWindowItem(id: "extra", label: "Extra allowance", cadence: "",
+                                    remainingPercent: nil, resetAt: nil, observedAt: now,
+                                    isExtraAllowance: true, absoluteRemaining: 42)
+        let platform = WidgetPlatformItem(id: "muse-assist", providerKey: "muse-assist", title: "Muse Assist",
+                                          subtitle: "", remainingPercent: 0, resetAt: weekly.resetAt,
+                                          windows: [weekly, extra])
+        let pair = try XCTUnwrap(platform.overviewPair(now: now))
+        XCTAssertEqual(pair.window1.id, weekly.id)
+        XCTAssertEqual(pair.window2.displayPercent, "42 left")
+        XCTAssertTrue(WidgetPresentation.capCountdownText(window: weekly, now: now).hasPrefix("7-day cap resets in "))
+        let selected = try XCTUnwrap(WidgetPresentation.filterSelectedQuotas([platform],
+                         ids: [platform.quotaChoiceID(for: weekly)]).first)
+        XCTAssertNil(selected.overviewPair(now: now))
+    }
+
     func testWidgetQuotaSelectionIsPerWindowAndDoesNotFallBack() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let quick = WidgetWindowItem(id: "quota", label: "5-hour window", cadence: "5h",
