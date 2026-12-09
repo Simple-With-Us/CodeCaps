@@ -3513,7 +3513,9 @@ final class MonitorModel: ObservableObject {
         //
         // The rule lives here rather than at the call sites, so a caller that
         // forgets it cannot publish the stale copy again.
-        let localProviders = Set(self.localWindows.map(\.canonicalProviderKey))
+        // A settings-only Plan Details row is not a reading. Match the dashboard
+        // so it cannot hide a real fleet allowance for the same provider.
+        let localProviders = QuotaLocalScope.providers(withReadings: self.localWindows)
         let host = QuotaPublisher.producerInstanceId
         let authoritative = FleetOrigin.authoritativeOwnCadenceKeys(in: candidates, host: host)
         let publishable = candidates.filter { candidate in
