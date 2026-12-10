@@ -1306,7 +1306,7 @@ public struct CompanionMeterView: View {
                 Text(caption)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                    .frame(width: captionWidth, alignment: .leading)
+                    .frame(width: captionWidth, alignment: .trailing)
                 if isStale {
                     Color.clear
                         .frame(minWidth: 14, maxWidth: .infinity)
