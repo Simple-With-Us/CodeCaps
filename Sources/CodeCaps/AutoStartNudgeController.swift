@@ -131,7 +131,7 @@ final class AutoStartNudgeController: ObservableObject {
                 case .succeeded:
                     self.nudgedEpisodes[key] = candidate.reason.rawValue
                     let stamp = now.formatted(date: .omitted, time: .shortened)
-                    self.lastNudgeStatus[candidate.platformKey] = "Nudged \(candidate.cadence.title) at \(stamp)"
+                    self.lastNudgeStatus[candidate.platformKey] = "\(candidate.cadence.title) nudge CLI finished at \(stamp)"
                 case .signInRequired:
                     self.signInBackoffUntil[flightKey] = now.addingTimeInterval(Self.signInBackoff)
                     self.persistLimits()
@@ -146,9 +146,48 @@ final class AutoStartNudgeController: ObservableObject {
     }
 
     private nonisolated static func defaultRunner(command: AutoStartPlatformCommand, home: URL) async -> NudgeOutcome {
-        guard let executable = resolveExecutable(names: command.executableNames, home: home) else {
-            return .unavailable("CLI not installed")
+        let candidates = executableCandidates(names: command.executableNames, home: home)
+        guard var executable = candidates.first else { return .unavailable("CLI not installed") }
+        if command.needsIsolatedWorkingDirectory, candidates.count > 1 {
+            // GUI PATH can find an older install before a newer one. Probe local
+            // versions only; never fail over by sending a second live nudge.
+            let versions = await withTaskGroup(of: (Int, [Int]?).self, returning: [[Int]?].self) { group in
+                for (index, path) in candidates.prefix(6).enumerated() {
+                    group.addTask { (index, await codexVersion(at: path, home: home)) }
+                }
+                var versions = [[Int]?](repeating: nil, count: min(candidates.count, 6))
+                for await (index, version) in group { versions[index] = version }
+                return versions
+            }
+            executable = candidates[preferredCodexIndex(versions)]
         }
+        return await runCommand(command, home: home, executable: URL(fileURLWithPath: executable))
+    }
+
+    /// Run a resolved CLI. Tests pass a fake executable and never call a provider.
+    nonisolated static func runCommand(
+        _ command: AutoStartPlatformCommand, home: URL, executable: URL
+    ) async -> NudgeOutcome {
+        let workDirectory: URL?
+        if command.needsIsolatedWorkingDirectory {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("codecaps-nudge-codex-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            } catch {
+                return .unavailable("Could not create the Codex nudge working directory")
+            }
+            workDirectory = directory
+        } else {
+            workDirectory = nil
+        }
+        defer {
+            if let workDirectory { try? FileManager.default.removeItem(at: workDirectory) }
+        }
+
         // The child's PATH is the user's own PATH first, then the well-known
         // install directories, so CLIs installed anywhere the user can run
         // them are found and keep the PATH their own subprocesses need.
@@ -182,7 +221,8 @@ final class AutoStartNudgeController: ObservableObject {
         defer { cleanup?() }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
+        process.executableURL = executable
+        if let workDirectory { process.currentDirectoryURL = workDirectory }
         process.arguments = command.arguments
         // Minimal child environment: only what a CLI needs to run.  The
         // parent app's full environment is never inherited, so unrelated
@@ -265,7 +305,7 @@ final class AutoStartNudgeController: ObservableObject {
         return process.terminationStatus == 0 ? .succeeded : .unavailable("CLI exited with status \(process.terminationStatus)")
     }
 
-    private nonisolated static func resolveExecutable(names: [String], home: URL) -> String? {
+    private nonisolated static func executableCandidates(names: [String], home: URL) -> [String] {
         var directories = (ProcessInfo.processInfo.environment["PATH"] ?? "")
             .split(separator: ":").map(String.init)
         for dir in [
@@ -278,15 +318,63 @@ final class AutoStartNudgeController: ObservableObject {
             directories.append(dir)
         }
         let fm = FileManager.default
+        var found: [String] = []
+        var seen = Set<String>()
         for name in names {
-            for dir in directories {
-                let candidate = (dir as NSString).appendingPathComponent(name)
-                if fm.isExecutableFile(atPath: candidate) {
-                    return candidate
+            for dir in directories where dir.hasPrefix("/") {
+                let path = (dir as NSString).appendingPathComponent(name)
+                let identity = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                if fm.isExecutableFile(atPath: path), seen.insert(identity).inserted {
+                    found.append(path)
                 }
             }
         }
-        return nil
+        return found
+    }
+
+    /// Highest parsed version wins; ties and unrecognized versions keep PATH order.
+    nonisolated static func preferredCodexIndex(_ versions: [[Int]?]) -> Int {
+        var best: [Int] = []
+        var selected = 0
+        for (index, version) in versions.enumerated() {
+            if let version, best.lexicographicallyPrecedes(version) {
+                best = version
+                selected = index
+            }
+        }
+        return selected
+    }
+
+    private nonisolated static func codexVersion(at path: String, home: URL) async -> [Int]? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = ["--version"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let inherited = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        process.environment = [
+            "HOME": home.path, "NO_COLOR": "1",
+            "PATH": inherited + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        ]
+        let output = Pipe()
+        process.standardOutput = output
+        let drain = PipeDrain(handle: output.fileHandleForReading)
+        do { try process.run() } catch { return nil }
+        try? output.fileHandleForWriting.close()
+        let deadline = Date().addingTimeInterval(1)
+        while process.isRunning && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+            return nil
+        }
+        guard process.terminationStatus == 0 else { return nil }
+        await drain.waitForEOF(timeout: 0.25)
+        let parts = drain.text.split(whereSeparator: \.isWhitespace)
+        guard parts.count == 2, parts[0] == "codex-cli" else { return nil }
+        let numbers = parts[1].split(separator: ".").compactMap { Int($0) }
+        return numbers.count == 3 ? numbers : nil
     }
 
     /// Asynchronous, capped pipe drain: `readabilityHandler` fires on the
