@@ -4,6 +4,49 @@ import QuotaCore
 
 @MainActor
 final class AutoStartNudgeTests: XCTestCase {
+    func testCodexPrefersNewestRecognizedInstallWithoutBreakingTies() {
+        XCTAssertEqual(AutoStartNudgeController.preferredCodexIndex([[0, 163, 0], [0, 171, 0]]), 1)
+        XCTAssertEqual(AutoStartNudgeController.preferredCodexIndex([[0, 171, 0], [0, 171, 0]]), 0)
+        XCTAssertEqual(AutoStartNudgeController.preferredCodexIndex([nil, nil]), 0)
+    }
+
+    func testCodexLaunchesInAnEmptyDirectoryWithBrowserAndWriteGuards() async throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: home) }
+        let fake = home.appendingPathComponent("fake-codex")
+        let script = #"""
+        #!/bin/sh
+        set -eu
+        test "$#" = 6
+        test "$1" = exec
+        test "$2" = --skip-git-repo-check
+        test "$3" = --sandbox
+        test "$4" = read-only
+        test "$5" = --ephemeral
+        test "$6" = 'please reply with "codecaps" only' || exit 2
+        test -z "$(/bin/ls -A)"
+        test "$(/usr/bin/stat -f '%Lp' .)" = 700
+        test "$BROWSER" = /usr/bin/true
+        test "$XDG_OPEN" = /usr/bin/true
+        case "$(command -v open)" in *codecaps-nudge-nobrowser-*/open) ;; *) exit 3 ;; esac
+        /bin/pwd -P > "$HOME/cwd"
+        command -v open > "$HOME/browser-stub"
+        """# + "\n"
+        try Data(script.utf8).write(to: fake)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+        let command = try XCTUnwrap(AutoStartPlatformCommand.command(for: "openai"))
+        let outcome = await AutoStartNudgeController.runCommand(command, home: home, executable: fake)
+        XCTAssertEqual(outcome, .succeeded)
+        for receipt in ["cwd", "browser-stub"] {
+            let path = try String(contentsOf: home.appendingPathComponent(receipt), encoding: .utf8)
+                .trimmingCharacters(in: .newlines)
+            XCTAssertFalse(fm.fileExists(atPath: path), "Temporary launch path leaked")
+        }
+        XCTAssertFalse(try XCTUnwrap(AutoStartPlatformCommand.command(for: "anthropic")).needsIsolatedWorkingDirectory)
+    }
+
     func testOptInCooldownAndSignInBackoff() async {
         let suite = "AutoStartNudgeTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

@@ -216,6 +216,9 @@ public struct AutoStartPlatformCommand: Equatable, Sendable {
     public let arguments: [String]
     public let usesBrowserGuard: Bool
 
+    /// Codex should never discover or operate in the app launcher’s directory.
+    public var needsIsolatedWorkingDirectory: Bool { platformKey == "openai" }
+
     public static func command(for platformKey: String) -> AutoStartPlatformCommand? {
         switch platformKey {
         case "google-antigravity:gemini", "google-antigravity:third-party":
@@ -234,7 +237,10 @@ public struct AutoStartPlatformCommand: Equatable, Sendable {
             return AutoStartPlatformCommand(
                 platformKey: platformKey,
                 executableNames: ["codex"],
-                arguments: ["exec", promptText],
+                arguments: [
+                    "exec", "--skip-git-repo-check", "--sandbox", "read-only",
+                    "--ephemeral", promptText,
+                ],
                 usesBrowserGuard: true)
         case "minimax":
             return AutoStartPlatformCommand(
