@@ -77,6 +77,17 @@ function startServer(scenario) {
       return send(detailRow(scenario.detail.externalBuildState, scenario.detail.internalBuildState));
     }
     if (url.pathname === `/v1/apps/${APP_ID}/betaGroups`) {
+      if (scenario.groupsPaged) {
+        // The external group lives on page 2: a reader that stops at page 1
+        // sees only the internal group and reports the build unassigned.
+        if (!url.searchParams.get("cursor")) {
+          return send({
+            data: [{ id: "grp-internal", type: "betaGroups", attributes: { name: "Internal Testers", isInternalGroup: true, publicLinkEnabled: false, publicLink: null } }],
+            links: { next: `/v1/apps/${APP_ID}/betaGroups?cursor=p2` }
+          });
+        }
+        return send({ data: [publicGroupRow] });
+      }
       return send({ data: [publicGroupRow] });
     }
     if (url.pathname === `/v1/betaGroups/${GROUP_ID}/builds`) {
@@ -173,6 +184,20 @@ test("target absent: an older approved build is not the target's verdict", async
   assert.equal(verdict.newestPresent.version, "202612132052");
   assert.equal(verdict.newestPresent.externalBuildState, "IN_BETA_TESTING");
   assert.notEqual(verdict.externalBuildState, "IN_BETA_TESTING");
+});
+
+test("an external group on a later page still counts (group list is paged)", async () => {
+  const { code, verdict, stderr } = await check({
+    buildsByVersion: new Map([["202612140919", "build-target"]]),
+    detail: { externalBuildState: "IN_BETA_TESTING", internalBuildState: "READY_FOR_BETA_TESTING" },
+    groupBuildIds: ["build-target"],
+    groupsPaged: true,
+    newest: { version: "202612140919", externalBuildState: "IN_BETA_TESTING" }
+  }, "202612140919");
+  assert.equal(code, 0, `expected rc 0, got ${code}: ${stderr}`);
+  assert.equal(verdict.outcome, "approved-assigned");
+  assert.equal(verdict.externalGroups.length, 1);
+  assert.equal(verdict.externalGroups[0].name, "Public Beta");
 });
 
 test("approved but unassigned: IN_BETA_TESTING in no external group reaches nobody", async () => {
