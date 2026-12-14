@@ -199,7 +199,9 @@ final class ClaudeOAuthParserTests: XCTestCase {
         let record = ClaudeOAuthParser.validOAuth(in: root, now: now)
         XCTAssertNotNil(record)
         XCTAssertEqual(record?["subscriptionType"] as? String, "max")
-        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .mixed)
+        // The shape's raw value is the logged diagnostic string, and it is
+        // what these fixtures pin.
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root).rawValue, "mixed")
     }
 
     func testConflictingMixedRecordsAreRejectedEverywhere() {
@@ -210,14 +212,14 @@ final class ClaudeOAuthParserTests: XCTestCase {
         let bothLive: [String: Any] = ["claudeAiOauth": ["accessToken": "sk-nested", "expiresAt": 1_900_000_000.0],
                                        "accessToken": "sk-flat", "expiresAt": 1_900_000_000.0]
         XCTAssertNil(ClaudeOAuthParser.validOAuth(in: bothLive, now: now))
-        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: bothLive), .conflicting)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: bothLive).rawValue, "conflicting")
         // The conflict also closes the renewal paths: neither record's
         // refresh token may be used while the store disagrees with itself.
         let bothExpired: [String: Any] = ["claudeAiOauth": ["accessToken": "sk-nested", "refreshToken": "r-nested", "expiresAt": 1_600_000_000.0],
                                           "accessToken": "sk-flat", "refreshToken": "r-flat", "expiresAt": 1_600_000_000.0]
         XCTAssertFalse(ClaudeOAuthParser.isRenewable(in: bothExpired, now: now))
         XCTAssertFalse(ClaudeOAuthParser.canRenewAfterUsageRejection(in: bothExpired, now: now))
-        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: bothExpired), .conflicting)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: bothExpired).rawValue, "conflicting")
     }
 
     func testMalformedWrapperDoesNotShadowAFlatRecord() {
