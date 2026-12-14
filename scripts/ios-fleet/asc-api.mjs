@@ -639,6 +639,148 @@ export async function countInternalTesters({ api, appId }) {
   return { ok: true, groups: groups.length, testers: seen.size };
 }
 
+// ---------------------------------------------------------------------------
+// Public Beta policy: the external-path verdict (read-only)
+// ---------------------------------------------------------------------------
+// WHY THIS EXISTS (Jet seq 601, 2026-12-14): the readiness verdict the ship
+// tooling acted on came from ensure-tf-ready, which judges the INTERNAL path
+// alone -- internalBuildState plus the internal tester count.  Its rc=5 is
+// "read and zero" on that path: zero internal testers can install the build.
+// It establishes nothing about external approval or failure, because external
+// reachability is a different question with different evidence: Apple's
+// externalBuildState for the exact build, and the build's assignment to an
+// external group.  CodeCaps iOS policy is the external path only (owner,
+// 2026-11-24: no internal group), so for that app the internal verdict could
+// never answer the question the post-sync recheck exists to ask.  Both builds
+// the recheck scored rc=5 on 2026-12-14 (202612132052, 202612140919) were in
+// fact IN_BETA_TESTING and assigned to Public Beta.
+//
+// This reader answers the external question in one pass and changes nothing:
+// no compliance PATCH, no group assignment, no review submission.  Membership
+// is read from the GROUP's builds list, never from the build's betaGroups
+// relationship: that relationship answered empty for builds verifiably in the
+// group (2026-12-14), so it is not evidence either way.
+//
+// The verdict mapping is a pure function so a test can pin it without a round
+// trip.  externalGroups is [{ name, publicLinkEnabled, publicLink, member }]
+// covering the app's external groups only, with member true only when the
+// build id was seen in that group's own builds list.
+export function evaluatePublicBeta({ externalBuildState, externalGroups }) {
+  const assigned = (externalGroups || []).filter((g) => g && g.member === true);
+  if (externalBuildState === "IN_BETA_TESTING") {
+    // Approved by Beta App Review.  Testers still cannot install until the
+    // build sits in their group, so approval and assignment stay separate
+    // facts and only the pair is a pass.
+    return assigned.length
+      ? { outcome: "approved-assigned", exitCode: 0 }
+      : { outcome: "approved-unassigned", exitCode: 5 };
+  }
+  if (["BETA_REJECTED", "EXPIRED", "PROCESSING_EXCEPTION", "MISSING_EXPORT_COMPLIANCE"].includes(externalBuildState)) {
+    // States that do not resolve by waiting.  Calling them "pending" would
+    // send the operator to watch a build Apple has already refused.
+    return { outcome: "blocked", exitCode: 7 };
+  }
+  // Everything else -- processing, waiting for or in Beta App Review, ready
+  // for submission, and any state this client does not know yet -- is not
+  // approved, and may still become approved.  An unrecognized state is never
+  // read as approval.
+  return { outcome: "pending", exitCode: 3 };
+}
+
+// Read the external-path verdict for one exact build.  Never throws; a read
+// that fails after the build is found answers "unreadable", never a guess,
+// and a failed build query answers "error" (the question itself was refused).
+// The result always carries the evidence the verdict rests on, so the caller
+// prints facts, not just a code.
+export async function readPublicBeta({ api, appId, buildVersion, marketingVersion }) {
+  const out = {
+    outcome: "error", exitCode: 2,
+    buildVersion, buildId: null,
+    externalBuildState: null, internalBuildState: null,
+    externalGroups: [], newestPresent: null, error: null
+  };
+  let query = `/v1/builds?filter[app]=${appId}&filter[version]=${encodeURIComponent(buildVersion)}`;
+  if (marketingVersion) {
+    query += `&filter[preReleaseVersion.version]=${encodeURIComponent(marketingVersion)}`;
+  }
+  query += "&limit=2";
+  const res = await api("GET", query);
+  if (!res.ok) {
+    out.error = ascErrorText(res);
+    return out;
+  }
+  const rows = Array.isArray(res.parsed?.data) ? res.parsed.data.filter(isAscRow) : [];
+  if (rows.length > 1) {
+    out.error = `${rows.length} builds match version ${buildVersion} -- ambiguous, refusing to guess`;
+    return out;
+  }
+  if (rows.length === 0) {
+    // The target build is absent.  Name what IS present, so the answer to
+    // "then what did ASC have?" is in the same record: an older build that
+    // Apple approved does not make the absent target approved, and the two
+    // facts are reported side by side precisely so they are not conflated.
+    out.outcome = "absent";
+    out.exitCode = 4;
+    try {
+      const probe = await api("GET", `/v1/builds?filter[app]=${appId}&sort=-uploadedDate&limit=1&include=buildBetaDetail`);
+      if (probe.ok) {
+        const first = Array.isArray(probe.parsed?.data) ? probe.parsed.data[0] : null;
+        if (isAscRow(first)) {
+          const detail = (probe.parsed?.included || []).find((x) => x && x.type === "buildBetaDetails");
+          out.newestPresent = {
+            version: typeof first.attributes?.version === "string" ? first.attributes.version : null,
+            externalBuildState: detail && isAscRow(detail) ? (detail.attributes?.externalBuildState || null) : null
+          };
+        } else if (Array.isArray(probe.parsed?.data) && probe.parsed.data.length === 0) {
+          out.newestPresent = { version: null, externalBuildState: null };
+        }
+      }
+    } catch { /* diagnostic only: absence is already established */ }
+    return out;
+  }
+
+  const build = rows[0];
+  out.buildId = build.id;
+  const detail = await api("GET", `/v1/builds/${build.id}/buildBetaDetail`);
+  if (!detail.ok || !isAscRow(detail.parsed?.data)) {
+    out.outcome = "unreadable";
+    out.exitCode = 6;
+    out.error = detail.ok ? "buildBetaDetail answer had no usable data row" : ascErrorText(detail);
+    return out;
+  }
+  out.externalBuildState = detail.parsed.data.attributes?.externalBuildState || null;
+  out.internalBuildState = detail.parsed.data.attributes?.internalBuildState || null;
+
+  const groupsRes = await api("GET", `/v1/apps/${appId}/betaGroups?limit=200&fields[betaGroups]=name,isInternalGroup,publicLinkEnabled,publicLink`);
+  if (!groupsRes.ok) {
+    out.outcome = "unreadable";
+    out.exitCode = 6;
+    out.error = ascErrorText(groupsRes);
+    return out;
+  }
+  const external = ascRows(groupsRes).filter((g) => g.attributes?.isInternalGroup === false);
+  for (const g of external) {
+    const members = await ascAllRows({ api, url: `/v1/betaGroups/${g.id}/builds?limit=200&fields[builds]=version` });
+    if (!members.ok) {
+      out.outcome = "unreadable";
+      out.exitCode = 6;
+      out.error = members.error;
+      return out;
+    }
+    out.externalGroups.push({
+      name: typeof g.attributes?.name === "string" ? g.attributes.name : null,
+      publicLinkEnabled: g.attributes?.publicLinkEnabled === true,
+      publicLink: typeof g.attributes?.publicLink === "string" ? g.attributes.publicLink : null,
+      member: members.rows.some((b) => b.id === build.id)
+    });
+  }
+
+  const verdict = evaluatePublicBeta({ externalBuildState: out.externalBuildState, externalGroups: out.externalGroups });
+  out.outcome = verdict.outcome;
+  out.exitCode = verdict.exitCode;
+  return out;
+}
+
 // Make sure the app has an internal group with access to all builds, and that
 // every standing email that is an App Store Connect user is in it.  Idempotent,
 // ADD-ONLY (never removes a tester or a group), prints emails masked.  An
@@ -832,6 +974,7 @@ async function main() {
   if (!method || !path) {
     console.error("Usage: node asc-api.mjs <METHOD> <PATH> [JSON_BODY]");
     console.error("       node asc-api.mjs ensure-tf-ready <bundleId> <buildVersion> [marketingVersion] [appleId]");
+    console.error("       node asc-api.mjs check-public-beta <bundleId> <buildVersion> [marketingVersion] [appleId]");
     console.error("       node asc-api.mjs ensure-appstore-profiles <path-to-appstore-profiles.json>");
     console.error("       node asc-api.mjs ensure-standing-testers <appleId> [buildVersion]   (emails from ASC_STANDING_TESTERS)");
     console.error("       node asc-api.mjs latest-build-seq <bundleId> <prefix> [platform] [appleId]");
@@ -3147,6 +3290,69 @@ async function main() {
 
     console.error(`${prefix}: done (${emails.length} standing tester(s), ${warnings} warning(s))`);
     process.exit(warnings ? 3 : 0);
+  }
+
+  if (method === "check-public-beta") {
+    const bundleId = path;
+    const wantBuildVersion = body;
+    const wantMarketing = arg4;
+    if (!bundleId || !wantBuildVersion) {
+      console.error("Usage: node asc-api.mjs check-public-beta <bundleId> <buildVersion> [marketingVersion] [appleId]");
+      console.error("  Read-only: reports whether the exact build is approved for external");
+      console.error("  testing (externalBuildState IN_BETA_TESTING) AND assigned to an external");
+      console.error("  group.  Exit codes: 0 approved + assigned | 2 usage/API error |");
+      console.error("  3 external pending | 4 target build absent | 5 approved, unassigned |");
+      console.error("  6 verdict unreadable | 7 external testing blocked (terminal state).");
+      process.exitCode = 2;
+      return;
+    }
+
+    const apps = await api("GET", `/v1/apps?filter[bundleId]=${encodeURIComponent(bundleId)}&limit=1`);
+    if (!apps.ok) {
+      const status = apps.networkError ? "" : ` (HTTP ${apps.status})`;
+      console.error(`check-public-beta: ${describeError(apps)}${status}`);
+      process.exitCode = 2;
+      return;
+    }
+    if (!isPlainObject(apps.parsed?.data?.[0])) {
+      console.error(`check-public-beta: no app in App Store Connect has the bundle id ${bundleId}`);
+      process.exitCode = 2;
+      return;
+    }
+    const appId = apps.parsed.data[0].id;
+    if (typeof appId !== "string" || appId.length === 0) {
+      console.error(`check-public-beta: the app record for ${bundleId} has no usable id`);
+      process.exitCode = 2;
+      return;
+    }
+
+    const result = await readPublicBeta({ api, appId, buildVersion: wantBuildVersion, marketingVersion: wantMarketing });
+    if (result.buildId) {
+      console.error(`check-public-beta: build=${result.buildVersion} id=${result.buildId} external=${result.externalBuildState || "unknown"} internal=${result.internalBuildState || "unknown"}`);
+      for (const g of result.externalGroups) {
+        console.error(`check-public-beta: external group "${g.name}" member=${g.member} publicLink=${g.publicLinkEnabled ? (g.publicLink || "on") : "off"}`);
+      }
+    } else if (result.outcome === "absent") {
+      const newest = result.newestPresent;
+      console.error(`check-public-beta: build ${wantBuildVersion} is not in App Store Connect; newest present is ${newest && newest.version ? newest.version : "unknown"} (external=${newest && newest.externalBuildState ? newest.externalBuildState : "unknown"})`);
+    }
+    if (result.error) {
+      console.error(`check-public-beta: ${result.error}`);
+    }
+    console.error(`check-public-beta: outcome=${result.outcome}`);
+    console.log(JSON.stringify({
+      ok: result.outcome === "approved-assigned",
+      outcome: result.outcome,
+      buildVersion: result.buildVersion,
+      buildId: result.buildId,
+      externalBuildState: result.externalBuildState,
+      internalBuildState: result.internalBuildState,
+      externalGroups: result.externalGroups,
+      newestPresent: result.newestPresent,
+      error: result.error
+    }));
+    process.exitCode = result.exitCode;
+    return;
   }
 
   if (method === "ensure-tf-ready") {
