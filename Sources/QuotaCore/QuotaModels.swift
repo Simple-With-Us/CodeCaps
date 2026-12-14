@@ -696,6 +696,24 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
     public let status: QuotaWindowStatus
     public let freshness: QuotaFreshness
     public let observedAt: Date?
+    /// The instant freshness was judged by:  the server's validated
+    /// confirmation of this reading when it carries one, else the reading's
+    /// own observation time (`observedAt`).
+    ///
+    /// The widget and the phone already judge a window by its confirmation
+    /// when the server has confirmed the reading unchanged — a producer can
+    /// confirm an allowance without taking a new sample — so a reading
+    /// observed two days ago and confirmed five minutes ago is current
+    /// there.  This snapshot judged by the observation alone, so the same
+    /// row read stale on the Mac (Jet, seq 587).  The basis is the same
+    /// validated confirmation the App Group writer stamps into the widget
+    /// snapshot, so the surfaces cannot disagree about whether a row is
+    /// current.
+    ///
+    /// Presentation age only:  `observedAt` still names when the reading
+    /// was taken, and reading identity, history, reset text and alerts
+    /// keep using it.
+    public let freshnessObservedAt: Date?
     public let resetAt: Date?
 
     public var isFresh: Bool { freshness == .fresh }
@@ -724,6 +742,7 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
         let normalized = window.normalizedForExport()
         self.window = normalized
         self.observedAt = normalized.occurredDate
+        self.freshnessObservedAt = normalized.widgetConfirmation(now: now) ?? normalized.occurredDate
         self.resetAt = normalized.resetDate
         self.remainingPercent = normalized.boundedRemainingPercent
         self.status = normalized.status
@@ -740,7 +759,7 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
         }
 
         let isFreshReading = QuotaFreshnessRule.isFresh(
-            observedAt: observedAt,
+            observedAt: freshnessObservedAt,
             resetAt: resetAt,
             now: now,
             isAtCap: isAtCap,
