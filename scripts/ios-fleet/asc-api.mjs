@@ -665,26 +665,46 @@ export async function countInternalTesters({ api, appId }) {
 // trip.  externalGroups is [{ name, publicLinkEnabled, publicLink, member }]
 // covering the app's external groups only, with member true only when the
 // build id was seen in that group's own builds list.
+//
+// Assignment and public-link readiness are separate facts, and the verdict
+// keeps them separate (Jet seq 601 follow-up, 2026-12-14): a build assigned
+// only to an invite-only group, or to Public Beta with its public link
+// disabled, IS externally assigned -- invited testers can install it -- but
+// it is not public-ready, because this app's policy reaches its testers
+// through the public link.  Scoring either state as the public pass (rc 0)
+// was a false positive; scoring it "approved-unassigned" would be a false
+// fact.  So the pass requires membership in a public-link-enabled group,
+// and assigned-but-not-public gets its own outcome (rc 8) alongside the
+// assigned group names and the public-link group names, so the record shows
+// which half failed.
 export function evaluatePublicBeta({ externalBuildState, externalGroups }) {
-  const assigned = (externalGroups || []).filter((g) => g && g.member === true);
+  const groups = externalGroups || [];
+  const assigned = groups.filter((g) => g && g.member === true);
+  const publicLinked = assigned.filter((g) => g.publicLinkEnabled === true);
+  const facts = {
+    assignedGroups: assigned.map((g) => g.name),
+    publicLinkGroups: publicLinked.map((g) => g.name)
+  };
   if (externalBuildState === "IN_BETA_TESTING") {
     // Approved by Beta App Review.  Testers still cannot install until the
-    // build sits in their group, so approval and assignment stay separate
-    // facts and only the pair is a pass.
-    return assigned.length
-      ? { outcome: "approved-assigned", exitCode: 0 }
-      : { outcome: "approved-unassigned", exitCode: 5 };
+    // build sits in their group, and the public policy reaches testers only
+    // through a group whose public link is enabled, so approval, assignment,
+    // and link readiness stay separate facts and only the three together
+    // are a pass.
+    if (publicLinked.length) return { outcome: "approved-assigned", exitCode: 0, ...facts };
+    if (assigned.length) return { outcome: "assigned-invite-only", exitCode: 8, ...facts };
+    return { outcome: "approved-unassigned", exitCode: 5, ...facts };
   }
   if (["BETA_REJECTED", "EXPIRED", "PROCESSING_EXCEPTION", "MISSING_EXPORT_COMPLIANCE"].includes(externalBuildState)) {
     // States that do not resolve by waiting.  Calling them "pending" would
     // send the operator to watch a build Apple has already refused.
-    return { outcome: "blocked", exitCode: 7 };
+    return { outcome: "blocked", exitCode: 7, ...facts };
   }
   // Everything else -- processing, waiting for or in Beta App Review, ready
   // for submission, and any state this client does not know yet -- is not
   // approved, and may still become approved.  An unrecognized state is never
   // read as approval.
-  return { outcome: "pending", exitCode: 3 };
+  return { outcome: "pending", exitCode: 3, ...facts };
 }
 
 // Read the external-path verdict for one exact build.  Never throws; a read
@@ -697,7 +717,8 @@ export async function readPublicBeta({ api, appId, buildVersion, marketingVersio
     outcome: "error", exitCode: 2,
     buildVersion, buildId: null,
     externalBuildState: null, internalBuildState: null,
-    externalGroups: [], newestPresent: null, error: null
+    externalGroups: [], assignedGroups: [], publicLinkGroups: [],
+    newestPresent: null, error: null
   };
   let query = `/v1/builds?filter[app]=${appId}&filter[version]=${encodeURIComponent(buildVersion)}`;
   if (marketingVersion) {
@@ -778,6 +799,8 @@ export async function readPublicBeta({ api, appId, buildVersion, marketingVersio
   const verdict = evaluatePublicBeta({ externalBuildState: out.externalBuildState, externalGroups: out.externalGroups });
   out.outcome = verdict.outcome;
   out.exitCode = verdict.exitCode;
+  out.assignedGroups = verdict.assignedGroups;
+  out.publicLinkGroups = verdict.publicLinkGroups;
   return out;
 }
 
@@ -3300,9 +3323,11 @@ async function main() {
       console.error("Usage: node asc-api.mjs check-public-beta <bundleId> <buildVersion> [marketingVersion] [appleId]");
       console.error("  Read-only: reports whether the exact build is approved for external");
       console.error("  testing (externalBuildState IN_BETA_TESTING) AND assigned to an external");
-      console.error("  group.  Exit codes: 0 approved + assigned | 2 usage/API error |");
-      console.error("  3 external pending | 4 target build absent | 5 approved, unassigned |");
-      console.error("  6 verdict unreadable | 7 external testing blocked (terminal state).");
+      console.error("  group.  Exit codes: 0 approved + assigned to a public-link group |");
+      console.error("  2 usage/API error | 3 external pending | 4 target build absent |");
+      console.error("  5 approved, unassigned | 6 verdict unreadable |");
+      console.error("  7 external testing blocked (terminal state) |");
+      console.error("  8 approved + assigned, but invite-only (no public link).");
       process.exitCode = 2;
       return;
     }
@@ -3332,6 +3357,7 @@ async function main() {
       for (const g of result.externalGroups) {
         console.error(`check-public-beta: external group "${g.name}" member=${g.member} publicLink=${g.publicLinkEnabled ? (g.publicLink || "on") : "off"}`);
       }
+      console.error(`check-public-beta: assigned groups=${result.assignedGroups.join(", ") || "none"} public-link groups=${result.publicLinkGroups.join(", ") || "none"}`);
     } else if (result.outcome === "absent") {
       const newest = result.newestPresent;
       console.error(`check-public-beta: build ${wantBuildVersion} is not in App Store Connect; newest present is ${newest && newest.version ? newest.version : "unknown"} (external=${newest && newest.externalBuildState ? newest.externalBuildState : "unknown"})`);
@@ -3348,6 +3374,8 @@ async function main() {
       externalBuildState: result.externalBuildState,
       internalBuildState: result.internalBuildState,
       externalGroups: result.externalGroups,
+      assignedGroups: result.assignedGroups,
+      publicLinkGroups: result.publicLinkGroups,
       newestPresent: result.newestPresent,
       error: result.error
     }));
