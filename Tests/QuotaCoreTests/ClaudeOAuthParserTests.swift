@@ -19,15 +19,37 @@ final class ClaudeOAuthParserTests: XCTestCase {
     }
 
     func testAcceptsOAuthRecordUnderClaudeAiOauthKey() {
-        // Claude Code always nests the OAuth record under `claudeAiOauth` —
-        // both flat-at-root and missing-key shapes must reject.
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let valid: [String: Any] = ["claudeAiOauth": ["accessToken": "sk", "expiresAt": 1_900_000_000.0]]
         XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: valid, now: now))
-        // A bare record with the same contents but no `claudeAiOauth` wrapper
-        // is not the shape Claude Code writes — reject.
+    }
+
+    func testAcceptsFlatOAuthRecordAtRoot() {
+        // CC-262: a stored record can carry the OAuth fields at the root,
+        // with no `claudeAiOauth` wrapper — the renewer has always accepted
+        // that shape, and the read path must decide it the same way.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
         let flat: [String: Any] = ["accessToken": "sk", "expiresAt": 1_900_000_000.0]
-        XCTAssertNil(ClaudeOAuthParser.validOAuth(in: flat, now: now))
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: flat, now: now))
+        // The same eligibility rules apply to the flat shape: expired and
+        // tokenless flat records still reject.
+        let flatExpired: [String: Any] = ["accessToken": "sk", "expiresAt": 1_600_000_000.0]
+        XCTAssertNil(ClaudeOAuthParser.validOAuth(in: flatExpired, now: now))
+        let flatTokenless: [String: Any] = ["expiresAt": 1_900_000_000.0]
+        XCTAssertNil(ClaudeOAuthParser.validOAuth(in: flatTokenless, now: now))
+    }
+
+    func testFlatRecordRenewalEligibilityMatchesNested() {
+        // CC-262 acceptance: usable, renewable and rejected-token eligibility
+        // are decided the same way whatever the record shape.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let flatExpired: [String: Any] = ["accessToken": "a", "refreshToken": "r", "expiresAt": 1_699_000_000_000.0]
+        XCTAssertTrue(ClaudeOAuthParser.isRenewable(in: flatExpired, now: now))
+        let flatLive: [String: Any] = ["accessToken": "a", "refreshToken": "r", "expiresAt": 1_900_000_000_000.0]
+        XCTAssertFalse(ClaudeOAuthParser.isRenewable(in: flatLive, now: now))
+        XCTAssertTrue(ClaudeOAuthParser.canRenewAfterUsageRejection(in: flatLive, now: now))
+        let flatNoRefresh: [String: Any] = ["accessToken": "a", "expiresAt": 1_900_000_000_000.0]
+        XCTAssertFalse(ClaudeOAuthParser.canRenewAfterUsageRejection(in: flatNoRefresh, now: now))
     }
 
     func testAcceptsBothSnakeAndCamelCaseTokenNames() {
@@ -51,6 +73,16 @@ final class ClaudeOAuthParserTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let atBoundary: [String: Any] = ["claudeAiOauth": ["accessToken": "sk", "expiresAt": now.timeIntervalSince1970]]
         XCTAssertNil(ClaudeOAuthParser.validOAuth(in: atBoundary, now: now))
+    }
+
+    func testRecordShapeNamesTheStoredShape() {
+        // CC-262: the read path logs which shape was found, value-free, so
+        // a shape mismatch is never mistaken for a signed-out user.
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["claudeAiOauth": ["accessToken": "sk"]]), .nested)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["accessToken": "sk"]), .flat)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["access_token": "sk"]), .flat)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: [:]), .absent)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["other": "thing"]), .absent)
     }
 
     func testParseReturnsNilForNonJSON() {
