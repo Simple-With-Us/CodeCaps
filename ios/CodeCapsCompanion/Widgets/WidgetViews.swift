@@ -1018,7 +1018,7 @@ struct WidgetPlanDetailView: View {
                     MiniProgressBar(fraction: (window.remainingPercent ?? 0) / 100,
                         color: WidgetPresentation.quotaBarRemainingColor, elapsedFraction: window.elapsedFraction(),
                         hasReading: !window.isMasked && window.remainingPercent?.isFinite == true, height: 5)
-                    if let cue = QuotaStalenessRule.cue(observedAt: window.observedAt,
+                    if let cue = QuotaStalenessRule.cue(observedAt: window.freshnessObservation(now: entry.date),
                                                        resetAt: window.resetAt,
                                                        isAtCap: window.isExhausted) {
                         Text(cue).font(.caption2).foregroundStyle(.secondary)

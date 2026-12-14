@@ -127,7 +127,13 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
         QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)
     }
 
-    fileprivate func freshnessObservation(now: Date) -> Date? {
+    /// The instant freshness is judged by:  the validated confirmation when
+    /// one exists, else the reading's own observation time.  Internal rather
+    /// than fileprivate so the widget's detail view dates its staleness cue
+    /// by the same basis `isFresh` and `isStale` use, instead of the raw
+    /// observation time, which could print a stale cue under a row the
+    /// widget itself calls fresh.
+    func freshnessObservation(now: Date) -> Date? {
         QuotaFreshnessRule.validConfirmation(confirmedAt, measuredAt: observedAt, resetAt: resetAt, now: now)
             ?? observedAt
     }
