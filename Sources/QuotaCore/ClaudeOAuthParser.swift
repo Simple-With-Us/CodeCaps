@@ -19,7 +19,7 @@ public enum ClaudeOAuthParser {
     /// and unexpired; `nil` otherwise.  `now` is injectable so tests do not
     /// need to mock the clock.
     public static func validOAuth(in root: [String: Any], now: Date) -> [String: Any]? {
-        let value = record(root["claudeAiOauth"])
+        let value = oauthRecord(in: root)
         guard firstString(value, ["accessToken", "access_token"]) != nil else { return nil }
         if let expiry = firstTimestamp(value, ["expiresAt", "expires_at"]),
            let date = parseDate(expiry), date <= now { return nil }
@@ -33,7 +33,7 @@ public enum ClaudeOAuthParser {
     /// token while a session runs, so an idle owner lands here.  Returns only a
     /// Bool — no token value ever leaves the parser.
     public static func isRenewable(in root: [String: Any], now: Date) -> Bool {
-        let value = record(root["claudeAiOauth"])
+        let value = oauthRecord(in: root)
         guard firstString(value, ["accessToken", "access_token"]) != nil,
               firstString(value, ["refreshToken", "refresh_token"]) != nil,
               let expiry = firstTimestamp(value, ["expiresAt", "expires_at"]),
@@ -48,7 +48,7 @@ public enum ClaudeOAuthParser {
     /// may still be unexpired locally when the server rotated or revoked it
     /// early; a non-empty refresh token is enough to try one renewal run.
     public static func canRenewAfterUsageRejection(in root: [String: Any], now: Date) -> Bool {
-        let value = record(root["claudeAiOauth"])
+        let value = oauthRecord(in: root)
         guard firstString(value, ["accessToken", "access_token"]) != nil,
               firstString(value, ["refreshToken", "refresh_token"]) != nil else { return false }
         if let refreshExpiry = firstTimestamp(value, ["refreshTokenExpiresAt", "refresh_token_expires_at"]),
@@ -68,8 +68,17 @@ public enum ClaudeOAuthParser {
     // MARK: - Helpers (kept file-local; the parser is small enough that
     // duplicating them is cheaper than threading them through a shared file.)
 
-    private static func record(_ value: Any?) -> [String: Any] {
-        value as? [String: Any] ?? [:]
+    /// The OAuth record in `root`: nested under `claudeAiOauth` when that
+    /// key carries a dictionary, else the root itself.  The renewer resolves
+    /// the record exactly this way (`ClaudeCredentialRenewer`), so a stored
+    /// record the app can renew is a record the app can read; before this,
+    /// the read path accepted only the nested shape and a flat stored record
+    /// left the published Claude quota rows frozen at their last values
+    /// (CC-262).  Every eligibility decision above runs on the resolved
+    /// record, so usable, renewable and rejected-token cases are decided the
+    /// same way whatever shape the record was stored in.
+    private static func oauthRecord(in root: [String: Any]) -> [String: Any] {
+        root["claudeAiOauth"] as? [String: Any] ?? root
     }
 
     private static func firstString(_ root: [String: Any], _ keys: [String]) -> String? {
