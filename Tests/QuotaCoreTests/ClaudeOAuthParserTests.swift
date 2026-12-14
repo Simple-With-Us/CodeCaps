@@ -75,6 +75,16 @@ final class ClaudeOAuthParserTests: XCTestCase {
         XCTAssertNil(ClaudeOAuthParser.validOAuth(in: atBoundary, now: now))
     }
 
+    func testRecordShapeNamesTheStoredShape() {
+        // CC-262: the read path logs which shape was found, value-free, so
+        // a shape mismatch is never mistaken for a signed-out user.
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["claudeAiOauth": ["accessToken": "sk"]]), .nested)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["accessToken": "sk"]), .flat)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["access_token": "sk"]), .flat)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: [:]), .absent)
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: ["other": "thing"]), .absent)
+    }
+
     func testParseReturnsNilForNonJSON() {
         XCTAssertNil(ClaudeOAuthParser.parse(Data("not json".utf8)))
         XCTAssertNil(ClaudeOAuthParser.parse(Data([0xFF, 0xFE, 0xFD])))
