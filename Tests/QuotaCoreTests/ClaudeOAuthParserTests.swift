@@ -163,4 +163,73 @@ final class ClaudeOAuthParserTests: XCTestCase {
         let root = oauthRoot(["accessToken": "a", "expiresAt": 1_900_000_000_000.0])
         XCTAssertFalse(ClaudeOAuthParser.canRenewAfterUsageRejection(in: root, now: now))
     }
+
+    // MARK: - Mixed records (one store carrying both shapes at once)
+
+    func testValidFlatRecordSurvivesAnEmptyWrapper() {
+        // CC-262 mixed-record policy: a wrapper carrying no access token
+        // never shadows a valid flat record.  The pre-policy resolver
+        // preferred any nested dictionary, so this root resolved to the
+        // empty wrapper and the login read as missing.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": [String: Any](),
+                                   "accessToken": "sk-flat", "expiresAt": 1_900_000_000.0]
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: root, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .flat)
+    }
+
+    func testValidFlatRecordSurvivesATokenlessWrapper() {
+        // A wrapper carrying fields but no access token is not a record
+        // either: its stale expiry must not shadow the flat record.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": ["expiresAt": 1_600_000_000.0],
+                                   "accessToken": "sk-flat", "expiresAt": 1_900_000_000.0]
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: root, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .flat)
+    }
+
+    func testAgreeingMixedRecordsResolveAsOneRecord() {
+        // Both shapes carry the same access token: one logical record.
+        // Fields are read from the nested record first and the flat
+        // record fills the gaps — the fallback order the Usage-Monitor
+        // collector applies (UM-1705).
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": ["accessToken": "sk", "expiresAt": 1_900_000_000.0],
+                                   "accessToken": "sk", "subscriptionType": "max"]
+        let record = ClaudeOAuthParser.validOAuth(in: root, now: now)
+        XCTAssertNotNil(record)
+        XCTAssertEqual(record?["subscriptionType"] as? String, "max")
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .mixed)
+    }
+
+    func testConflictingMixedRecordsAreRejectedEverywhere() {
+        // Two complete records naming different access tokens: no silent
+        // choice, anywhere.  The pre-policy resolver silently used the
+        // nested record for every one of these decisions.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let bothLive: [String: Any] = ["claudeAiOauth": ["accessToken": "sk-nested", "expiresAt": 1_900_000_000.0],
+                                       "accessToken": "sk-flat", "expiresAt": 1_900_000_000.0]
+        XCTAssertNil(ClaudeOAuthParser.validOAuth(in: bothLive, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: bothLive), .conflicting)
+        // The conflict also closes the renewal paths: neither record's
+        // refresh token may be used while the store disagrees with itself.
+        let bothExpired: [String: Any] = ["claudeAiOauth": ["accessToken": "sk-nested", "refreshToken": "r-nested", "expiresAt": 1_600_000_000.0],
+                                          "accessToken": "sk-flat", "refreshToken": "r-flat", "expiresAt": 1_600_000_000.0]
+        XCTAssertFalse(ClaudeOAuthParser.isRenewable(in: bothExpired, now: now))
+        XCTAssertFalse(ClaudeOAuthParser.canRenewAfterUsageRejection(in: bothExpired, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: bothExpired), .conflicting)
+    }
+
+    func testMalformedWrapperDoesNotShadowAFlatRecord() {
+        // A `claudeAiOauth` value that is not a dictionary is not a
+        // wrapper at all; the flat record decides alone.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": "not-a-record",
+                                   "accessToken": "sk-flat", "expiresAt": 1_900_000_000.0]
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: root, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .flat)
+        let wrapperOnly: [String: Any] = ["claudeAiOauth": "not-a-record"]
+        XCTAssertNil(ClaudeOAuthParser.validOAuth(in: wrapperOnly, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: wrapperOnly), .absent)
+    }
 }
