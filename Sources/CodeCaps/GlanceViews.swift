@@ -1778,7 +1778,7 @@ struct GlanceMeter: View {
     /// never display "Updated..." captions (owner 2026-10-17, 2026-10-18).
     private var staleBarHelp: String {
         guard countdown.isEmpty else { return "" }
-        return glanceResetHelp(nil, now: now, observedAt: snapshot.observedAt, isFresh: snapshot.isFresh) ?? ""
+        return glanceResetHelp(nil, now: now, observedAt: snapshot.freshnessObservedAt, isFresh: snapshot.isFresh) ?? ""
     }
 
     /// The extra meter is a bold lowercase word rather than a countdown, and it
@@ -1841,7 +1841,7 @@ struct GlanceMeter: View {
                     // variable-width value cannot be centred in a trailing
                     // frame.
                     .frame(width: Metrics.glanceMeterCountdownWidth, alignment: .center)
-                    .help(isExtraLabel ? "Extra token usage" : (glanceResetHelp(snapshot.resetAt, now: now, observedAt: snapshot.observedAt, isFresh: snapshot.isFresh) ?? ""))
+                    .help(isExtraLabel ? "Extra token usage" : (glanceResetHelp(snapshot.resetAt, now: now, observedAt: snapshot.freshnessObservedAt, isFresh: snapshot.isFresh) ?? ""))
             } else {
                 Color.clear
                     .frame(width: Metrics.glanceMeterCountdownWidth, height: 1)
@@ -1864,7 +1864,7 @@ struct GlanceMeter: View {
         }
         // The same cue the phone and the widget show, so one reading says the
         // same thing on every surface.
-        if let cue = QuotaStalenessRule.cue(observedAt: snapshot.observedAt,
+        if let cue = QuotaStalenessRule.cue(observedAt: snapshot.freshnessObservedAt,
                                             resetAt: snapshot.resetAt,
                                             now: now,
                                             isAtCap: snapshot.isAtCap) {
