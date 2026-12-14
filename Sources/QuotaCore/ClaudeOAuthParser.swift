@@ -56,26 +56,52 @@ public enum ClaudeOAuthParser {
         return true
     }
 
+    /// The resolved OAuth record for a credentials root, under the
+    /// mixed-record policy documented at `oauthRecord(in:)`.  This is the
+    /// one resolution every consumer uses — the read path through the
+    /// eligibility checks above, the credential renewer through this
+    /// accessor — so no consumer resolves the two shapes its own way.
+    /// The result is empty when no record is usable: no access token
+    /// anywhere, or two complete records whose access tokens conflict.
+    public static func resolvedRecord(in root: [String: Any]) -> [String: Any] {
+        oauthRecord(in: root)
+    }
+
     /// Which shape the stored record in `root` takes.  Value-free by
     /// construction — the result names a shape and nothing else — so the
     /// read path can log it at the read boundary and a shape mismatch is
     /// never mistaken for a signed-out user (CC-262).
     public enum RecordShape: String, Sendable {
-        /// The OAuth record is nested under `claudeAiOauth`.
+        /// The record is carried by the `claudeAiOauth` wrapper alone.
         case nested
-        /// The OAuth record sits at the root of the stored dictionary.
+        /// The record is carried at the root of the stored dictionary alone.
         case flat
+        /// Both places carry the record and they agree — the same access
+        /// token — so the two shapes read as one record.
+        case mixed
+        /// Both places carry a complete record and the access tokens
+        /// differ.  No record is usable; the store disagrees with itself
+        /// and no consumer may silently pick one side.
+        case conflicting
         /// Neither place carries an OAuth record.
         case absent
     }
 
-    /// The shape of the record in `root`, resolved the same way
-    /// `oauthRecord(in:)` resolves the record itself: nested when the
-    /// `claudeAiOauth` key carries a dictionary, flat when the root itself
-    /// carries the access token, absent otherwise.
+    /// The shape of the record in `root`, resolved by the same
+    /// mixed-record policy `oauthRecord(in:)` applies: a wrapper counts
+    /// only when it carries an access token of its own, so an empty or
+    /// tokenless wrapper beside a valid flat record reports `flat`, and
+    /// two complete records report `mixed` when they agree and
+    /// `conflicting` when they do not.
     public static func recordShape(in root: [String: Any]) -> RecordShape {
-        if root["claudeAiOauth"] is [String: Any] { return .nested }
-        if firstString(root, ["accessToken", "access_token"]) != nil { return .flat }
+        let nested = root["claudeAiOauth"] as? [String: Any]
+        let nestedToken = nested.flatMap { firstString($0, ["accessToken", "access_token"]) }
+        let flatToken = firstString(root, ["accessToken", "access_token"])
+        if let nestedToken, let flatToken {
+            return nestedToken == flatToken ? .mixed : .conflicting
+        }
+        if nestedToken != nil { return .nested }
+        if flatToken != nil { return .flat }
         return .absent
     }
 
@@ -91,17 +117,59 @@ public enum ClaudeOAuthParser {
     // MARK: - Helpers (kept file-local; the parser is small enough that
     // duplicating them is cheaper than threading them through a shared file.)
 
-    /// The OAuth record in `root`: nested under `claudeAiOauth` when that
-    /// key carries a dictionary, else the root itself.  The renewer resolves
-    /// the record exactly this way (`ClaudeCredentialRenewer`), so a stored
-    /// record the app can renew is a record the app can read; before this,
-    /// the read path accepted only the nested shape and a flat stored record
-    /// left the published Claude quota rows frozen at their last values
-    /// (CC-262).  Every eligibility decision above runs on the resolved
-    /// record, so usable, renewable and rejected-token cases are decided the
-    /// same way whatever shape the record was stored in.
+    /// The one OAuth record in `root`, under the mixed-record policy every
+    /// consumer of the stored credential shares — this parser for the read
+    /// path, `ClaudeOAuthRefresh` for renewal, and the Usage-Monitor
+    /// collector (UM-1705), which enforces the same rules:
+    ///
+    /// - Each side's access token is resolved independently: the record
+    ///   nested under `claudeAiOauth`, and the record the root itself
+    ///   carries flat.
+    /// - A wrapper carrying no access token — empty, tokenless, or not a
+    ///   dictionary at all — never shadows a valid flat record.
+    /// - Both sides carry an access token and the tokens agree: the two
+    ///   shapes are one record, read with the token record's fields first
+    ///   and the other shape's fields filling the gaps — the fallback
+    ///   order the collector applies to expiry and plan type.
+    /// - Both sides carry an access token and the tokens differ: the
+    ///   store holds two complete records naming different credentials,
+    ///   and no record is usable.  The resolution is empty — never a
+    ///   silent choice of one side — and `recordShape(in:)` reports the
+    ///   store as `conflicting`, a defined failure distinct from a
+    ///   missing credential.
+    /// - Exactly one side carries an access token: that side's record,
+    ///   with the other side's fields filling its gaps the same way.
+    ///
+    /// Every eligibility decision above runs on this resolved record, so
+    /// usable, renewable and rejected-token cases are decided the same way
+    /// whatever shape — or mixture of shapes — the record was stored in.
     private static func oauthRecord(in root: [String: Any]) -> [String: Any] {
-        root["claudeAiOauth"] as? [String: Any] ?? root
+        let nested = root["claudeAiOauth"] as? [String: Any]
+        let nestedToken = nested.flatMap { firstString($0, ["accessToken", "access_token"]) }
+        let flatToken = firstString(root, ["accessToken", "access_token"])
+        if let nestedToken, let flatToken, nestedToken != flatToken {
+            return [:]
+        }
+        if let nested, nestedToken != nil {
+            return merged(primary: nested, fallback: root)
+        }
+        if flatToken != nil {
+            return merged(primary: root, fallback: nested ?? [:])
+        }
+        return [:]
+    }
+
+    /// `primary`'s fields over `fallback`'s, per key: the record that
+    /// carries the access token decides, and the other shape only fills
+    /// the fields it lacks.  The `claudeAiOauth` wrapper key itself is
+    /// never part of the resolved record.
+    private static func merged(primary: [String: Any], fallback: [String: Any]) -> [String: Any] {
+        var result = fallback
+        result.removeValue(forKey: "claudeAiOauth")
+        for (key, value) in primary where key != "claudeAiOauth" {
+            result[key] = value
+        }
+        return result
     }
 
     private static func firstString(_ root: [String: Any], _ keys: [String]) -> String? {
