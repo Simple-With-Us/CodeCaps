@@ -49,8 +49,10 @@ jobs:
           node --test scripts/ios-ship-workflow.test.mjs scripts/ios-observe-ship.test.mjs scripts/stage-asc-key.node-test.mjs scripts/infisical-fetch.node-test.mjs scripts/infisical-fetch-expand.node-test.mjs scripts/ios-enable-apns.test.mjs
           bash scripts/ios-fleet/test-asc-credentials.sh
           bash scripts/ios-fleet/test-tf-ready-outcome.sh
+          bash scripts/ios-fleet/test-public-beta-outcome.sh
           node --test scripts/ios-fleet/test-asc-credentials.mjs
           node --test scripts/ios-fleet/test-asc-client.mjs
+          node --test scripts/ios-fleet/test-asc-public-beta.mjs
           node --test scripts/ios-fleet/test-asc-upload.mjs
           node --test scripts/ios-fleet/test-asc-submit.mjs
           node --test scripts/ios-fleet/test-asc-key.test.mjs

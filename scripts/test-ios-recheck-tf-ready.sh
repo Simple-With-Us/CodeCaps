@@ -25,6 +25,10 @@ grep -q 'GITHUB_OUTPUT' "$SCRIPT" && ok "writes GITHUB_OUTPUT" || bad "writes GI
 ! grep -qE '\b(mapfile|readarray)\b' "$SCRIPT" && ok "no bash-4 mapfile/readarray (macOS /bin/bash 3.2)" || bad "must not use mapfile/readarray"
 grep -q 'while IFS= read -r line' "$SCRIPT" && ok "reads app metadata via python heredoc + read loop" || bad "reads app metadata via python heredoc + read loop"
 grep -q 'ensure-tf-ready' "$SCRIPT" && ok "calls ensure-tf-ready" || bad "calls ensure-tf-ready"
+grep -q 'public-beta-outcome.sh' "$SCRIPT" && ok "sources public-beta-outcome.sh" || bad "sources public-beta-outcome.sh"
+grep -q 'check-public-beta' "$SCRIPT" && ok "calls check-public-beta (the external-path reader)" || bad "calls check-public-beta (the external-path reader)"
+grep -q 'public_beta_summary_label' "$SCRIPT" && ok "the headline summary is the public verdict label" || bad "the headline summary is the public verdict label"
+grep -q 'tf_ready_internal_rc' "$SCRIPT" && ok "keeps the internal rc as its own output" || bad "keeps the internal rc as its own output"
 
 set +e
 bash "$SCRIPT" 2>/dev/null
@@ -57,6 +61,8 @@ set -e
 [[ "$run_rc" -eq 0 ]] && ok "exits 0 after recheck (non-fatal to job)" || bad "exits 0 after recheck"
 grep -q 'tf_ready_rc=' "$GITHUB_OUTPUT" && ok "GITHUB_OUTPUT has tf_ready_rc" || bad "GITHUB_OUTPUT has tf_ready_rc"
 grep -q 'tf_ready_summary=' "$GITHUB_OUTPUT" && ok "GITHUB_OUTPUT has tf_ready_summary" || bad "GITHUB_OUTPUT has tf_ready_summary"
+grep -q 'public_beta_rc=' "$GITHUB_OUTPUT" && ok "GITHUB_OUTPUT has public_beta_rc" || bad "GITHUB_OUTPUT has public_beta_rc"
+grep -q 'tf_ready_summary=Public Beta:' "$GITHUB_OUTPUT" && ok "tf_ready_summary carries the public verdict" || bad "tf_ready_summary carries the public verdict"
 ! grep -q 'tf_ready_summary=rc=' "$GITHUB_OUTPUT" && ok "summary label omits duplicate rc= prefix" || bad "summary label must not repeat rc= code"
 
 set +e
