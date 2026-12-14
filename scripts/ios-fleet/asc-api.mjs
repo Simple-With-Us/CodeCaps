@@ -751,14 +751,14 @@ export async function readPublicBeta({ api, appId, buildVersion, marketingVersio
   out.externalBuildState = detail.parsed.data.attributes?.externalBuildState || null;
   out.internalBuildState = detail.parsed.data.attributes?.internalBuildState || null;
 
-  const groupsRes = await api("GET", `/v1/apps/${appId}/betaGroups?limit=200&fields[betaGroups]=name,isInternalGroup,publicLinkEnabled,publicLink`);
+  const groupsRes = await ascAllRows({ api, url: `/v1/apps/${appId}/betaGroups?limit=200&fields[betaGroups]=name,isInternalGroup,publicLinkEnabled,publicLink` });
   if (!groupsRes.ok) {
     out.outcome = "unreadable";
     out.exitCode = 6;
-    out.error = ascErrorText(groupsRes);
+    out.error = groupsRes.error;
     return out;
   }
-  const external = ascRows(groupsRes).filter((g) => g.attributes?.isInternalGroup === false);
+  const external = groupsRes.rows.filter((g) => g.attributes?.isInternalGroup === false);
   for (const g of external) {
     const members = await ascAllRows({ api, url: `/v1/betaGroups/${g.id}/builds?limit=200&fields[builds]=version` });
     if (!members.ok) {
