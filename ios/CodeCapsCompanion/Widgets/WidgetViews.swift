@@ -651,8 +651,8 @@ struct ProviderFocusView: View {
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .foregroundColor(.primary)
                 }
-                .saturation((shownWindow?.isStale() ?? false) ? 0.25 : 1)
-                .opacity((shownWindow?.isStale() ?? false) ? 0.78 : 1)
+                .saturation((shownWindow?.isStale(now: entry.date) ?? false) ? 0.25 : 1)
+                .opacity((shownWindow?.isStale(now: entry.date) ?? false) ? 0.78 : 1)
                 .frame(width: 70, height: 70)
             }
 
@@ -1020,6 +1020,7 @@ struct WidgetPlanDetailView: View {
                         hasReading: !window.isMasked && window.remainingPercent?.isFinite == true, height: 5)
                     if let cue = QuotaStalenessRule.cue(observedAt: window.freshnessObservation(now: entry.date),
                                                        resetAt: window.resetAt,
+                                                       now: entry.date,
                                                        isAtCap: window.isExhausted) {
                         Text(cue).font(.caption2).foregroundStyle(.secondary)
                     }
