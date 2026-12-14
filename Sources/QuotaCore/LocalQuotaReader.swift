@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The result of the local, read-only quota probes.
 ///
@@ -48,6 +49,8 @@ public struct LocalQuotaReader: Sendable {
     private let claudeKeychainTimeout: TimeInterval
     private let claudeProfileTimeout: TimeInterval
 
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.jays.agent-bar.mac",
+                                    category: "claude-quota-read")
     private static let maxCredentialBytes = 1_048_576
     private static let maxResponseBytes = 1_048_576
     private static let maxProcessOutputBytes = 262_144
@@ -143,6 +146,9 @@ public struct LocalQuotaReader: Sendable {
         let provider = Provider.claude
         var file = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
         var candidate = ClaudeOAuthParser.validOAuth(in: file, now: now())
+        // CC-262: log which record shape each store carried, value-free,
+        // so a shape mismatch is never mistaken for a signed-out user.
+        Self.log.notice("claude credential record shape (file): \(ClaudeOAuthParser.recordShape(in: file).rawValue, privacy: .public)")
         // The Keychain is consulted only when Claude Code's own file has no
         // usable credential, so a fresh file never costs a Keychain call.
         var access = ClaudeCredentialAccess.missing
@@ -151,6 +157,7 @@ public struct LocalQuotaReader: Sendable {
             access = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
             var keychainRoot = credentialRoot(access)
             candidate = ClaudeOAuthParser.validOAuth(in: keychainRoot, now: now())
+            Self.log.notice("claude credential record shape (keychain): \(ClaudeOAuthParser.recordShape(in: keychainRoot).rawValue, privacy: .public)")
             renewable = ClaudeOAuthParser.isRenewable(in: file, now: now())
                 || ClaudeOAuthParser.isRenewable(in: keychainRoot, now: now())
             // A failed credential read does not prove Claude Code is signed out.
