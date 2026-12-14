@@ -13,6 +13,12 @@
 //                                 the target's verdict.
 //   4. approved, unassigned    -- IN_BETA_TESTING but in no external group, so
 //                                 no external tester can install it yet.
+//   5. assigned, invite-only   -- IN_BETA_TESTING and assigned, but no
+//                                 assigned group has its public link enabled
+//                                 (an invite-only group, or Public Beta with
+//                                 the link disabled): assigned, not
+//                                 public-ready.  Jet's seq 601 follow-up
+//                                 cases; both used to score rc 0.
 //
 // The real client runs against a local server with a synthetic key: no
 // network, no fleet-secrets, no real secret.
@@ -45,6 +51,12 @@ const publicGroupRow = {
   id: GROUP_ID, type: "betaGroups",
   attributes: { name: "Public Beta", isInternalGroup: false, publicLinkEnabled: true, publicLink: PUBLIC_LINK }
 };
+// A scenario may override the group's attributes (name / link state) to
+// model an invite-only group or Public Beta with its link disabled.
+const groupRowFor = (scenario) => ({
+  ...publicGroupRow,
+  attributes: { ...publicGroupRow.attributes, ...(scenario.groupAttrs || {}) }
+});
 
 // One scenario: { buildsByVersion: Map<version, buildId>,
 //                 detail: {externalBuildState, internalBuildState} for the found build,
@@ -86,9 +98,9 @@ function startServer(scenario) {
             links: { next: `/v1/apps/${APP_ID}/betaGroups?cursor=p2` }
           });
         }
-        return send({ data: [publicGroupRow] });
+        return send({ data: [groupRowFor(scenario)] });
       }
-      return send({ data: [publicGroupRow] });
+      return send({ data: [groupRowFor(scenario)] });
     }
     if (url.pathname === `/v1/betaGroups/${GROUP_ID}/builds`) {
       return send({ data: scenario.groupBuildIds.map((id) => buildRow(id, "202601010000")) });
@@ -166,6 +178,40 @@ test("approved + assigned: IN_BETA_TESTING and a Public Beta member passes", asy
   assert.equal(verdict.externalGroups[0].name, "Public Beta");
   assert.equal(verdict.externalGroups[0].member, true);
   assert.equal(verdict.externalGroups[0].publicLink, PUBLIC_LINK);
+  assert.deepEqual(verdict.assignedGroups, ["Public Beta"]);
+  assert.deepEqual(verdict.publicLinkGroups, ["Public Beta"]);
+});
+
+test("invite-only membership is assigned but not public-ready (Jet seq 601 follow-up)", async () => {
+  // The build sits only in an invite-only external group: invited testers
+  // can install it, but scoring it rc 0 would claim the public verdict.
+  const { code, verdict, stderr } = await check({
+    buildsByVersion: new Map([["202612140919", "build-target"]]),
+    detail: { externalBuildState: "IN_BETA_TESTING", internalBuildState: "READY_FOR_BETA_TESTING" },
+    groupBuildIds: ["build-target"],
+    groupAttrs: { name: "Invited Testers", publicLinkEnabled: false, publicLink: null },
+    newest: { version: "202612140919", externalBuildState: "IN_BETA_TESTING" }
+  }, "202612140919");
+  assert.equal(code, 8, `expected rc 8 (assigned, invite-only), got ${code}: ${stderr}`);
+  assert.equal(verdict.outcome, "assigned-invite-only");
+  assert.equal(verdict.ok, false);
+  assert.deepEqual(verdict.assignedGroups, ["Invited Testers"]);
+  assert.deepEqual(verdict.publicLinkGroups, []);
+});
+
+test("Public Beta membership with the public link disabled is not public-ready (Jet seq 601 follow-up)", async () => {
+  const { code, verdict, stderr } = await check({
+    buildsByVersion: new Map([["202612140919", "build-target"]]),
+    detail: { externalBuildState: "IN_BETA_TESTING", internalBuildState: "READY_FOR_BETA_TESTING" },
+    groupBuildIds: ["build-target"],
+    groupAttrs: { publicLinkEnabled: false, publicLink: null },
+    newest: { version: "202612140919", externalBuildState: "IN_BETA_TESTING" }
+  }, "202612140919");
+  assert.equal(code, 8, `expected rc 8 (assigned, link disabled), got ${code}: ${stderr}`);
+  assert.equal(verdict.outcome, "assigned-invite-only");
+  assert.equal(verdict.ok, false);
+  assert.deepEqual(verdict.assignedGroups, ["Public Beta"]);
+  assert.deepEqual(verdict.publicLinkGroups, []);
 });
 
 test("target absent: an older approved build is not the target's verdict", async () => {
