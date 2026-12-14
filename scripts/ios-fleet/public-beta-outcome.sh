@@ -10,9 +10,10 @@
 # recheck reported rc=5 for two CodeCaps builds (202612132052, 202612140919)
 # that were in fact IN_BETA_TESTING and assigned to Public Beta.
 #
-#   0  approved + assigned: externalBuildState is IN_BETA_TESTING and the
-#      build is a member of at least one external group.  External testers
-#      can install it.
+#   0  approved + public-assigned: externalBuildState is IN_BETA_TESTING and
+#      the build is a member of at least one external group whose public
+#      link is enabled.  External testers can install it through the link,
+#      which is how this app's policy reaches them.
 #   2  a usage error or an App Store Connect API error: the question itself
 #      was refused, so there is no verdict.
 #   3  external pending: the build exists but Beta App Review has not
@@ -30,6 +31,12 @@
 #   7  external testing blocked: a terminal external state (rejected,
 #      expired, processing exception, missing export compliance).  Waiting
 #      does not resolve these.
+#   8  approved + assigned, but invite-only: IN_BETA_TESTING and a member of
+#      an external group, but no assigned group has its public link enabled
+#      (an invite-only group, or Public Beta with the link disabled).
+#      Invited testers can install it; the public path reaches nobody.
+#      Assignment and public-link readiness are separate verdicts because
+#      neither "public-ready" nor "unassigned" is true of this state.
 #
 # APPLY WHEN: reading a post-sync recheck line.  The public verdict is the
 # verdict of record for an app whose TestFlight policy is the external group;
@@ -59,6 +66,9 @@ public_beta_summary_label() {
       ;;
     7)
       printf '%s' "Public Beta: external testing blocked (terminal state)"
+      ;;
+    8)
+      printf '%s' "Public Beta: approved and assigned invite-only; no assigned group has its public link enabled"
       ;;
     2)
       printf '%s' "Public Beta: App Store Connect API or usage error"
@@ -92,6 +102,9 @@ public_beta_outcome_annotation() {
       ;;
     2)
       printf '%s' "check-public-beta rc=2 for ${bundle} build ${build}: App Store Connect refused the query (usage or API error), so there is no external verdict for this build."
+      ;;
+    8)
+      printf '%s' "check-public-beta rc=8 for ${bundle} build ${build}: Apple approved the build for external testing (IN_BETA_TESTING) and it is assigned to an external group, but no assigned group has its public link enabled, so the public path reaches nobody (invited testers can still install it).  Enable the public link on the group in App Store Connect > TestFlight > External Testing, or accept invite-only distribution as the policy."
       ;;
     *)
       printf '%s' "check-public-beta rc=${rc} for ${bundle} build ${build}: unknown external verdict; see the check-public-beta lines in the log."
