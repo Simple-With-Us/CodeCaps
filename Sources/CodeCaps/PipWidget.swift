@@ -705,7 +705,7 @@ final class PipWidgetController: NSObject, NSWindowDelegate {
         let snapshots = relevant.map { QuotaWindowSnapshot(window: $0.window, now: now) }
         if snapshots.contains(where: \.isAwaitingRefresh) { return "awaiting refresh" }
         if let stale = snapshots.first(where: \.isStale),
-           let cue = QuotaStalenessRule.cue(observedAt: stale.observedAt,
+           let cue = QuotaStalenessRule.cue(observedAt: stale.freshnessObservedAt,
                                             resetAt: stale.resetAt,
                                             now: now) {
             return cue
@@ -1427,7 +1427,7 @@ struct PipWidgetView: View {
         if let reset = snapshot.resetAt {
             parts.append("Resets \(glanceResetCountdown(reset, now: now))")
         }
-        if let cue = QuotaStalenessRule.cue(observedAt: snapshot.observedAt,
+        if let cue = QuotaStalenessRule.cue(observedAt: snapshot.freshnessObservedAt,
                                             resetAt: snapshot.resetAt,
                                             now: now) {
             parts.append(cue)

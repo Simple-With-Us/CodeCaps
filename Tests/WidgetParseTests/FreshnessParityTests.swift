@@ -149,4 +149,57 @@ final class FreshnessParityTests: XCTestCase {
                                             resetAt: fresh.widget.resetAt, now: now))
         XCTAssertNil(fresh.phone.staleReadingCue(now: now))
     }
+
+    /// Jet seq 592:  a widget entry is rendered later than it was made, so
+    /// the entry's date and the render's wall time are two different
+    /// clocks.  The detail view judges by ONE deliberate clock — the
+    /// entry's — for validation and cue alike.  This fixture splits the
+    /// clocks:  at the entry's date the reading is 20 minutes old and
+    /// fresh; by the render's wall time it is 50 minutes old and stale.
+    /// The entry-clock composition the view now performs shows no cue,
+    /// and the wall-clock composition is asserted non-nil so the fixture
+    /// cannot pass vacuously.
+    func testWidgetDetailKeepsOneClockWhenEntryAndRenderSplit() throws {
+        let entryDate = now
+        let renderNow = entryDate.addingTimeInterval(30 * 60)
+        let surfaces = try evaluate(measured: entryDate.addingTimeInterval(-20 * 60),
+                                    confirmed: nil,
+                                    reset: entryDate.addingTimeInterval(2 * 3600))
+        let widget = surfaces.widget
+        XCTAssertTrue(widget.isFresh(now: entryDate), "validated fresh at the entry's date")
+        XCTAssertFalse(widget.isStale(now: entryDate))
+        XCTAssertNil(QuotaStalenessRule.cue(observedAt: widget.freshnessObservation(now: entryDate),
+                                            resetAt: widget.resetAt,
+                                            now: entryDate,
+                                            isAtCap: widget.isExhausted),
+                     "the detail cue, judged on the entry's clock, stays silent")
+        XCTAssertTrue(widget.isStale(now: renderNow), "the same row is stale by wall time")
+        XCTAssertNotNil(QuotaStalenessRule.cue(observedAt: widget.freshnessObservation(now: entryDate),
+                                               resetAt: widget.resetAt,
+                                               now: renderNow,
+                                               isAtCap: widget.isExhausted),
+                        "the wall-clock cue would print — the split is real")
+    }
+
+    /// Jet seq 592:  a row whose reset has already passed is awaiting a
+    /// fresh reading, not stale — no surface prints the stale cue for it
+    /// and none calls it fresh.  The reading here is recent (20 minutes)
+    /// so the row survives as a live row; only the reset has expired.
+    func testExpiredResetIsAwaitingRefreshOnEverySurface() throws {
+        let surfaces = try evaluate(measured: now.addingTimeInterval(-20 * 60),
+                                    confirmed: nil,
+                                    reset: now.addingTimeInterval(-3600))
+        XCTAssertTrue(surfaces.snapshot.isAwaitingRefresh, "Mac snapshot")
+        XCTAssertFalse(surfaces.snapshot.isStale, "Mac snapshot")
+        XCTAssertFalse(surfaces.snapshot.isFresh, "Mac snapshot")
+        XCTAssertFalse(surfaces.widget.isFresh(now: now), "widget")
+        XCTAssertFalse(surfaces.phone.isFresh(now: now), "phone")
+        XCTAssertNil(QuotaStalenessRule.cue(observedAt: surfaces.snapshot.freshnessObservedAt,
+                                            resetAt: surfaces.snapshot.resetAt, now: now),
+                     "Mac cue")
+        XCTAssertNil(QuotaStalenessRule.cue(observedAt: surfaces.widget.freshnessObservation(now: now),
+                                            resetAt: surfaces.widget.resetAt, now: now),
+                     "widget cue")
+        XCTAssertNil(surfaces.phone.staleReadingCue(now: now), "phone cue")
+    }
 }
