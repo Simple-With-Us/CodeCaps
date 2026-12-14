@@ -50,7 +50,9 @@ public enum ClaudeOAuthRefresh {
     /// metadata, sibling keys) is preserved exactly, the new expiry is
     /// `now + expires_in` written as epoch milliseconds the way Claude Code
     /// writes it, and key spellings follow the record being updated, so a
-    /// snake_case record stays snake_case.
+    /// snake_case record stays snake_case.  When the store carries the
+    /// record in both shapes at once, every record that carries an access
+    /// token advances, so the two shapes cannot be left disagreeing.
     public static func refreshedRoot(existing root: [String: Any],
                                      response: [String: Any],
                                      now: Date) -> [String: Any]? {
@@ -78,7 +80,26 @@ public enum ClaudeOAuthRefresh {
             }
             return record
         }
+        // The grant rotates the login, so every record in the store that
+        // carries an access token advances to the refreshed pair, each in
+        // its own key spelling.  Updating only one shape would leave the
+        // store holding two records whose tokens now differ — the
+        // conflicting state the mixed-record policy rejects everywhere.
         var root = root
+        var advanced = false
+        if root["accessToken"] != nil || root["access_token"] != nil {
+            root = updated(root)
+            advanced = true
+        }
+        if let nested = root["claudeAiOauth"] as? [String: Any],
+           nested["accessToken"] != nil || nested["access_token"] != nil {
+            root["claudeAiOauth"] = updated(nested)
+            advanced = true
+        }
+        if advanced { return root }
+        // No record carries an access token (a refresh token can be saved
+        // without one): keep the refreshed fields where the store keeps
+        // its record.
         if let nested = root["claudeAiOauth"] as? [String: Any] {
             root["claudeAiOauth"] = updated(nested)
             return root
@@ -86,10 +107,14 @@ public enum ClaudeOAuthRefresh {
         return updated(root)
     }
 
-    /// The OAuth record inside a credentials root, in the shape the parser
-    /// reads: nested under `claudeAiOauth` when present, else the root itself.
+    /// The OAuth record inside a credentials root, resolved by the parser
+    /// under the same mixed-record policy the read path applies (CC-262):
+    /// a wrapper carrying no access token never shadows a flat record,
+    /// and two complete records with conflicting access tokens resolve
+    /// to no record at all, so a refresh grant is never attempted on a
+    /// silently chosen credential.
     static func record(in root: [String: Any]) -> [String: Any] {
-        root["claudeAiOauth"] as? [String: Any] ?? root
+        ClaudeOAuthParser.resolvedRecord(in: root)
     }
 
     /// The record's refresh token, or nil when it has none worth sending.

@@ -249,6 +249,54 @@ final class ClaudeCredentialRenewerTests: XCTestCase {
         let reread = ClaudeCredentialRenewer.readCredentialsFile(homeDirectory: home)
         XCTAssertEqual(ClaudeOAuthRefresh.refreshToken(in: reread), "rotated-refresh")
     }
+
+    // MARK: - Mixed records (one store carrying both shapes at once)
+
+    func testRefreshTokenComesFromTheFlatRecordWhenTheWrapperIsEmpty() {
+        // CC-262 mixed-record policy: an empty wrapper never shadows the
+        // flat record, for renewal as for reading.  The pre-policy renewer
+        // resolved the record as the wrapper whenever one was present, so
+        // this root yielded no refresh token at all.
+        let root: [String: Any] = ["claudeAiOauth": [String: Any](),
+                                   "accessToken": "flat-access", "refreshToken": "flat-refresh"]
+        XCTAssertEqual(ClaudeOAuthRefresh.refreshToken(in: root), "flat-refresh")
+    }
+
+    func testRefreshTokenIsNilWhenTheRecordsConflict() {
+        // Two complete records with different access tokens: no silent
+        // choice — a grant is never attempted on one of them.
+        let root: [String: Any] = ["claudeAiOauth": ["accessToken": "nested-access", "refreshToken": "nested-refresh"],
+                                   "accessToken": "flat-access", "refreshToken": "flat-refresh"]
+        XCTAssertNil(ClaudeOAuthRefresh.refreshToken(in: root))
+    }
+
+    func testRefreshedRootAdvancesBothRecordsWhenBothCarryTheToken() throws {
+        // Both shapes carry the same login and the grant rotates it, so
+        // both records must advance.  Updating only one would leave the
+        // store holding two records whose tokens now conflict.
+        let existing: [String: Any] = [
+            "claudeAiOauth": ["accessToken": "shared-access", "refreshToken": "saved-refresh", "expiresAt": 1_000],
+            "accessToken": "shared-access", "refreshToken": "saved-refresh", "expiresAt": 1_000,
+        ]
+        let response: [String: Any] = ["access_token": "fresh-access", "refresh_token": "rotated-refresh", "expires_in": 28_800]
+        let updated = try XCTUnwrap(ClaudeOAuthRefresh.refreshedRoot(existing: existing, response: response, now: now))
+        let nested = try XCTUnwrap(updated["claudeAiOauth"] as? [String: Any])
+        XCTAssertEqual(nested["accessToken"] as? String, "fresh-access")
+        XCTAssertEqual(updated["accessToken"] as? String, "fresh-access")
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: updated, now: now))
+    }
+
+    func testRefreshedRootAdvancesTheFlatRecordWhenTheWrapperIsEmpty() throws {
+        let existing: [String: Any] = [
+            "claudeAiOauth": [String: Any](),
+            "accessToken": "flat-access", "refreshToken": "saved-refresh", "expiresAt": 1_000,
+        ]
+        let response: [String: Any] = ["access_token": "fresh-access", "expires_in": 28_800]
+        let updated = try XCTUnwrap(ClaudeOAuthRefresh.refreshedRoot(existing: existing, response: response, now: now))
+        XCTAssertEqual(updated["accessToken"] as? String, "fresh-access")
+        let wrapper = try XCTUnwrap(updated["claudeAiOauth"] as? [String: Any])
+        XCTAssertTrue(wrapper.isEmpty)
+    }
 }
 
 /// Thread-safe capture for what a renewal wrote, remembered, or fetched.
