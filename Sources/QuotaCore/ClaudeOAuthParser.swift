@@ -56,6 +56,29 @@ public enum ClaudeOAuthParser {
         return true
     }
 
+    /// Which shape the stored record in `root` takes.  Value-free by
+    /// construction — the result names a shape and nothing else — so the
+    /// read path can log it at the read boundary and a shape mismatch is
+    /// never mistaken for a signed-out user (CC-262).
+    public enum RecordShape: String, Sendable {
+        /// The OAuth record is nested under `claudeAiOauth`.
+        case nested
+        /// The OAuth record sits at the root of the stored dictionary.
+        case flat
+        /// Neither place carries an OAuth record.
+        case absent
+    }
+
+    /// The shape of the record in `root`, resolved the same way
+    /// `oauthRecord(in:)` resolves the record itself: nested when the
+    /// `claudeAiOauth` key carries a dictionary, flat when the root itself
+    /// carries the access token, absent otherwise.
+    public static func recordShape(in root: [String: Any]) -> RecordShape {
+        if root["claudeAiOauth"] is [String: Any] { return .nested }
+        if firstString(root, ["accessToken", "access_token"]) != nil { return .flat }
+        return .absent
+    }
+
     /// Decodes the raw JSON bytes of a credentials file (or a Keychain
     /// payload) into a dictionary, returning `nil` for anything that is not
     /// valid JSON.  Caps the input size so a hostile file cannot make the
