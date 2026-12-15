@@ -234,4 +234,57 @@ final class ClaudeOAuthParserTests: XCTestCase {
         XCTAssertNil(ClaudeOAuthParser.validOAuth(in: wrapperOnly, now: now))
         XCTAssertEqual(ClaudeOAuthParser.recordShape(in: wrapperOnly), .absent)
     }
+
+    // MARK: - Alias precedence inside a mixed record
+
+    func testValidFlatRecordIsNotShadowedByAStaleCamelCaseExpiryInTheWrapper() {
+        // Seq 606 (Jet): the flat record spells its expiry snake_case
+        // and the tokenless wrapper carries a stale camelCase one.
+        // Reading the merged record's raw keys checks `expiresAt`
+        // first, so the wrapper's stale spelling shadowed the flat
+        // record's live one.  The Usage-Monitor collector reads both of
+        // the primary record's spellings before any fallback field and
+        // accepts this record (UM-1705).
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": ["expiresAt": 1_600_000_000.0],
+                                   "accessToken": "sk-flat", "expires_at": 1_900_000_000_000.0]
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: root, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .flat)
+    }
+
+    func testValidFlatRecordWithCamelCaseExpiryBesideAStaleSnakeCaseWrapperExpiry() {
+        // The inverse spelling control: precedence follows the record
+        // that carries the token, never a fixed spelling.  This root
+        // resolved correctly before the logical-field merge and must
+        // keep resolving correctly after it.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": ["expires_at": 1_600_000_000_000.0],
+                                   "accessToken": "sk-flat", "expiresAt": 1_900_000_000.0]
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: root, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .flat)
+    }
+
+    func testValidNestedRecordIsNotShadowedByAStaleCamelCaseExpiryAtTheRoot() {
+        // The same shadowing in the other direction: the nested record
+        // is the token record, its snake_case expiry is live, and the
+        // tokenless flat side carries only a stale camelCase spelling.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": ["accessToken": "sk", "expires_at": 1_900_000_000_000.0],
+                                   "expiresAt": 1_600_000_000.0]
+        XCTAssertNotNil(ClaudeOAuthParser.validOAuth(in: root, now: now))
+        XCTAssertEqual(ClaudeOAuthParser.recordShape(in: root), .nested)
+    }
+
+    func testRefreshExpirySpellingFollowsTheTokenRecord() {
+        // The refresh-expiry field resolves the same way: the flat
+        // record's snake_case refresh expiry is still ahead, and the
+        // tokenless wrapper's stale camelCase spelling must not close
+        // the renewal path.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root: [String: Any] = ["claudeAiOauth": ["refreshTokenExpiresAt": 1_699_500_000_000.0],
+                                   "accessToken": "a", "refreshToken": "r",
+                                   "expiresAt": 1_699_000_000_000.0,
+                                   "refresh_token_expires_at": 1_900_000_000_000.0]
+        XCTAssertTrue(ClaudeOAuthParser.isRenewable(in: root, now: now))
+    }
 }

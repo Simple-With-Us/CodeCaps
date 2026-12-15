@@ -270,6 +270,18 @@ final class ClaudeCredentialRenewerTests: XCTestCase {
         XCTAssertNil(ClaudeOAuthRefresh.refreshToken(in: root))
     }
 
+    func testRefreshTokenSpellingFollowsTheTokenRecord() {
+        // Seq 606 (Jet): the flat record carries the token and spells
+        // its refresh token snake_case; the tokenless wrapper carries a
+        // camelCase refresh token of its own.  The resolved record must
+        // yield the token record's refresh token — reading the raw
+        // merged keys checks the camelCase spelling first and silently
+        // picked the wrapper's.
+        let root: [String: Any] = ["claudeAiOauth": ["refreshToken": "wrapper-refresh"],
+                                   "accessToken": "flat-access", "refresh_token": "flat-refresh"]
+        XCTAssertEqual(ClaudeOAuthRefresh.refreshToken(in: root), "flat-refresh")
+    }
+
     func testRefreshedRootAdvancesBothRecordsWhenBothCarryTheToken() throws {
         // Both shapes carry the same login and the grant rotates it, so
         // both records must advance.  Updating only one would leave the
