@@ -159,13 +159,39 @@ public enum ClaudeOAuthParser {
         return [:]
     }
 
-    /// `primary`'s fields over `fallback`'s, per key: the record that
-    /// carries the access token decides, and the other shape only fills
-    /// the fields it lacks.  The `claudeAiOauth` wrapper key itself is
-    /// never part of the resolved record.
+    /// The spellings of the record's logical fields, camelCase first.
+    /// A stored record may spell a field either way, and the two shapes
+    /// of a mixed record may spell the same field differently.
+    private static let logicalFields: [[String]] = [
+        ["accessToken", "access_token"],
+        ["refreshToken", "refresh_token"],
+        ["expiresAt", "expires_at"],
+        ["refreshTokenExpiresAt", "refresh_token_expires_at"],
+        ["subscriptionType", "subscription_type"],
+        ["rateLimitTier", "rate_limit_tier"],
+    ]
+
+    /// `primary`'s fields over `fallback`'s, resolved per logical field:
+    /// the record that carries the access token decides a field whenever
+    /// it carries any spelling of it, and the other shape only fills the
+    /// fields it lacks entirely.  Merging raw keys instead would let
+    /// both spellings of one field survive — a fallback `expiresAt`
+    /// shadowing the primary's `expires_at` purely because the readers
+    /// check the camelCase spelling first.  The Usage-Monitor collector
+    /// reads both of the primary record's spellings before any fallback
+    /// field (UM-1705); resolving the merge at the logical-field level
+    /// gives every consumer of the resolved record the same rule, for
+    /// the expiry and refresh fields as much as for the token itself.
+    /// The `claudeAiOauth` wrapper key itself is never part of the
+    /// resolved record.
     private static func merged(primary: [String: Any], fallback: [String: Any]) -> [String: Any] {
         var result = fallback
         result.removeValue(forKey: "claudeAiOauth")
+        for group in logicalFields where group.contains(where: { primary[$0] != nil }) {
+            for key in group {
+                result.removeValue(forKey: key)
+            }
+        }
         for (key, value) in primary where key != "claudeAiOauth" {
             result[key] = value
         }
