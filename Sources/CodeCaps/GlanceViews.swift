@@ -1744,6 +1744,12 @@ struct GlanceAtCap: View {
     }
 }
 
+/// Match the phone's last-known reading cue without changing cap or reset policy.
+func glanceMeterFreshnessLabel(_ snapshot: QuotaWindowSnapshot) -> String? {
+    guard snapshot.freshness == .stale, !snapshot.isAtCap, snapshot.remainingPercent != nil else { return nil }
+    return snapshot.freshnessObservedAt == nil ? "unverified" : "stale"
+}
+
 /// One caption, one bar, one percentage, and one reset countdown.
 struct GlanceMeter: View {
     let snapshot: QuotaWindowSnapshot
@@ -1751,7 +1757,7 @@ struct GlanceMeter: View {
     var pacingHighlights: Bool = false
 
     private var percent: Double? { snapshot.remainingPercent }
-    private var tint: Color { quotaStatusColor(for: snapshot, sourceFailed: false) }
+    private var freshnessLabel: String? { glanceMeterFreshnessLabel(snapshot) }
     /// The slot a reset countdown would occupy.
     ///
     /// Muse Assist's extra-token meter has no reset to count down to, and
@@ -1764,6 +1770,7 @@ struct GlanceMeter: View {
         // The "extra" label is never displaced by a countdown.  The slot
         // displays the reset countdown rather than an "Updated h:mm" timestamp
         // which truncates and obscures the reset time (owner 2026-10-17).
+        if let freshnessLabel { return freshnessLabel }
         if isMuseAssistExtra(snapshot) {
             return "extra"
         }
@@ -1784,7 +1791,7 @@ struct GlanceMeter: View {
     /// The extra meter is a bold lowercase word rather than a countdown, and it
     /// is a label rather than a time, so it takes the caption's ink rather than
     /// the dimmed countdown grey.
-    private var isExtraLabel: Bool { isMuseAssistExtra(snapshot) }
+    private var isExtraLabel: Bool { freshnessLabel == nil && isMuseAssistExtra(snapshot) }
     private var metrics: QuotaBarMetrics { QuotaBarMetrics(snapshot: snapshot, now: now) }
 
     var body: some View {
@@ -1803,21 +1810,28 @@ struct GlanceMeter: View {
             // Red for the share used, green for the share left, and a black
             // marker for how far through the period we are.  This is the one
             // place the status colour appears.
-            QuotaUsageBar(metrics: metrics, height: Metrics.glanceMeterBarHeight,
-                          dimmed: false,
-                          markerHeight: Metrics.glanceMeterMarkerHeight)
-                .frame(width: Metrics.glanceMeterBarWidth, height: Metrics.glanceMeterBarHeight)
-                .help(staleBarHelp)
+            Group {
+                if freshnessLabel == nil {
+                    QuotaUsageBar(metrics: metrics, height: Metrics.glanceMeterBarHeight,
+                                  dimmed: false,
+                                  markerHeight: Metrics.glanceMeterMarkerHeight)
+                } else {
+                    // Keep the columns aligned without drawing a live bar for an old number.
+                    Color.clear
+                }
+            }
+            .frame(width: Metrics.glanceMeterBarWidth, height: Metrics.glanceMeterBarHeight)
+            .help(staleBarHelp)
             Text(percent.map { "\(Int($0.rounded()))%" } ?? "—")
                 .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(freshnessLabel == nil ? Theme.ink : Theme.ink.opacity(0.57))
                 .padding(.horizontal, 3)
                 .padding(.vertical, 1)
                 .background(
                     pacingPillBackgroundColor(
                         remainingPercent: percent,
                         elapsedFraction: snapshot.elapsedFraction(now: now),
-                        isEnabled: pacingHighlights
+                        isEnabled: pacingHighlights && freshnessLabel == nil
                     ),
                     in: RoundedRectangle(cornerRadius: 3)
                 )
@@ -1855,11 +1869,11 @@ struct GlanceMeter: View {
 
     private var spokenValue: String {
         let reading = metrics.spokenSummary
-        if isMuseAssistExtra(snapshot) {
+        if isExtraLabel {
             return "\(reading), extra usage"
         }
         var parts: [String] = [reading]
-        if !countdown.isEmpty {
+        if freshnessLabel == nil, !countdown.isEmpty {
             parts.append("resets in \(glanceResetFullCountdown(snapshot.resetAt, now: now))")
         }
         // The same cue the phone and the widget show, so one reading says the
@@ -1869,6 +1883,8 @@ struct GlanceMeter: View {
                                             now: now,
                                             isAtCap: snapshot.isAtCap) {
             parts.append(cue)
+        } else if let freshnessLabel {
+            parts.append(freshnessLabel)
         }
         return parts.joined(separator: ", ")
     }

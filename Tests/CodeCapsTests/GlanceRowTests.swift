@@ -21,6 +21,25 @@ final class GlanceRowTests: XCTestCase {
         glanceResetCountdown(now.addingTimeInterval(interval), now: now)
     }
 
+    func testGlanceLabelsAnOldMuseCodeWeeklyBalanceWithoutChangingCapPresentation() {
+        func snapshot(age: TimeInterval?, resetIn: TimeInterval = 432_000,
+                      remaining: Double = 100) -> QuotaWindowSnapshot {
+            let formatter = ISO8601DateFormatter()
+            return QuotaWindowSnapshot(window: QuotaWindow(
+                id: "muse-code:weekly", provider: "muse-code", providerKey: "muse-code",
+                label: "weekly", remainingPercent: remaining,
+                resetAt: formatter.string(from: now.addingTimeInterval(resetIn)),
+                window: "weekly", occurredAt: age.map { formatter.string(from: now.addingTimeInterval(-$0)) } ?? ""
+            ), now: now)
+        }
+
+        XCTAssertEqual(glanceMeterFreshnessLabel(snapshot(age: 2 * day)), "stale")
+        XCTAssertEqual(glanceMeterFreshnessLabel(snapshot(age: nil)), "unverified")
+        XCTAssertNil(glanceMeterFreshnessLabel(snapshot(age: minute)))
+        XCTAssertNil(glanceMeterFreshnessLabel(snapshot(age: 2 * day, resetIn: -minute)))
+        XCTAssertNil(glanceMeterFreshnessLabel(snapshot(age: 2 * day, remaining: 0)))
+    }
+
     // MARK: Countdown: at most the two largest non-zero units
 
     func testCountdownReturnsEmptyStringForNilReset() {
