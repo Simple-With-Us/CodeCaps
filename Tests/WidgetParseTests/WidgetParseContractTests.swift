@@ -83,7 +83,7 @@ final class WidgetParseContractTests: XCTestCase {
         XCTAssertEqual(projected.id, weekly.id)
         XCTAssertEqual(projected.remainingPercent, weekly.remainingPercent)
         XCTAssertEqual(projected.resetAt, weekly.resetAt)
-        XCTAssertEqual(projected.generatedBarQualifier, "weekly")
+        XCTAssertEqual(projected.barQualifier, "weekly")
         XCTAssertNil(platform.weeklyBesideCap(weekly, now: now))
         XCTAssertNil(platform.weeklyBesideCap(cap, now: now.addingTimeInterval(86_401)))
     }
