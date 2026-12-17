@@ -539,4 +539,50 @@ final class GlanceToggleTests: XCTestCase {
         XCTAssertLessThanOrEqual(expanded - collapsed, collapsed * 5)
     }
 
+
+    func testHistoryRequiresAnEarlierKnownDeadlineAndTheSameAccount() {
+        func reading(_ hoursAgo: Double, _ percent: Double, _ resetHoursAgo: Double?,
+                     account: String = "original", anchorHoursAgo: Double? = nil) -> AnomalyDetector.Sample {
+            .init(providerKey: "minimax", windowId: "weekly", observedAt: now.addingTimeInterval(-hoursAgo * 3600),
+                  remainingPercent: percent, accountKey: account,
+                  resetAt: resetHoursAgo.map { now.addingTimeInterval(-$0 * 3600) },
+                  periodStart: anchorHoursAgo.map { now.addingTimeInterval(-$0 * 3600) })
+        }
+        let prior = reading(10, 43, 2, anchorHoursAgo: 170)
+        let early = reading(8, 100, -158, anchorHoursAgo: 9)
+        XCTAssertEqual(HistoryResetClassifier.displayEvent(previous: prior, current: early), .earlyReset)
+        XCTAssertEqual(HistoryResetClassifier.displayEvent(previous: prior,
+                       current: reading(1, 100, -166)), .nominalRefresh)
+        XCTAssertNil(HistoryResetClassifier.displayEvent(previous: prior,
+                     current: reading(8, 100, -158, account: "other", anchorHoursAgo: 9)))
+        XCTAssertNotEqual(HistoryResetClassifier.displayEvent(previous: reading(10, 43, nil),
+                          current: early), .earlyReset)
+        XCTAssertNotEqual(HistoryResetClassifier.displayEvent(previous: prior,
+                          current: reading(8, 70, -158, anchorHoursAgo: 9)), .earlyReset)
+    }
+
+    func testGlanceShowsAtMostTwoEarlyResetsAndNoNominalRefresh() {
+        let window = QuotaWindow(id: "mini-shift", provider: "MiniMax", providerKey: "minimax",
+                                 label: "5h", remainingPercent: 66, window: "5h",
+                                 occurredAt: "2026-09-21T00:00:00Z", source: "MiniMax")
+        let section = QuotaPlatformSection(providerKey: window.canonicalProviderKey,
+                                           providerLabel: "MiniMax", via: nil, expected: true,
+                                           windows: [QuotaWindowSnapshot(window: window, now: now)])
+        let row = DisplaySection.rows(for: section, now: now)[0]
+        func sample(_ hoursAgo: Double, _ percent: Double, _ deadlineHoursAgo: Double,
+                    id: String = "mini-shift") -> AnomalyDetector.Sample {
+            .init(providerKey: window.canonicalProviderKey, windowId: id,
+                  observedAt: now.addingTimeInterval(-hoursAgo * 3600), remainingPercent: percent,
+                  resetAt: now.addingTimeInterval(-deadlineHoursAgo * 3600))
+        }
+        let samples = [sample(14, 43, 11), sample(12, 100, 7),
+                       sample(10, 43, 7), sample(9, 100, 4),
+                       sample(7, 40, 4), sample(6, 100, 1),
+                       sample(3, 15, 1), sample(0.5, 100, -4.5),
+                       sample(-1, 100, -6)]
+        let events = GlanceEarlyReset.latest(row: row, samples: Array(samples.reversed()), now: now)
+        XCTAssertEqual(events.map(\.date), [now.addingTimeInterval(-6 * 3600),
+                                           now.addingTimeInterval(-9 * 3600)])
+    }
+
 }

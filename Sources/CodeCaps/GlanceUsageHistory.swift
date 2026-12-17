@@ -52,6 +52,38 @@ struct GlanceHistoryPoint: Identifiable {
     }
 }
 
+
+struct GlanceEarlyReset: Identifiable {
+    let windowID: String
+    let label: String
+    let date: Date
+
+    var id: String { "\(windowID)|\(date.timeIntervalSinceReferenceDate)" }
+
+    static func latest(row: DisplaySection, samples: [AnomalyDetector.Sample], now: Date) -> [Self] {
+        let windows = row.section.windows.map(\.window).filter { !$0.isSupplementaryVideoQuota }
+        let byWindow = Dictionary(grouping: samples, by: \.windowId)
+        let uniqueWindows = Dictionary(windows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let events = uniqueWindows.values.flatMap { window -> [Self] in
+            let samples = (byWindow[window.id] ?? []).filter { $0.providerKey == window.canonicalProviderKey }
+            let gap = ResetAlarmCadence.chartGapLimit(token: window.window, label: window.label,
+                                                       providerKey: row.providerKey)
+            let readings = AnomalyDetector.historySegments(samples: samples, now: now, maxGap: gap)
+                .flatMap { $0 }
+            return zip(readings, readings.dropFirst()).compactMap { pair -> Self? in
+                let (previous, current) = pair
+                guard HistoryResetClassifier.displayEvent(previous: previous, current: current) == .earlyReset
+                else { return nil }
+                return Self(windowID: window.id, label: window.label.isEmpty ? "Quota" : window.label,
+                            date: current.observedAt)
+            }
+        }
+        return Array(events.sorted {
+            $0.date == $1.date ? $0.windowID < $1.windowID : $0.date > $1.date
+        }.prefix(2))
+    }
+}
+
 /// Mounted only while its row is expanded. Uses the dashboard's source-scoped
 /// readings and never goes to the network or invents a value for a missing sample.
 struct GlanceUsageHistory: View {
@@ -68,6 +100,7 @@ struct GlanceUsageHistory: View {
     var body: some View {
         let now = model.now
         let points = GlanceHistoryPoint.build(row: row, samples: samples, now: now, range: range)
+        let earlyResets = GlanceEarlyReset.latest(row: row, samples: samples, now: now)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Text("Usage History").font(.caption.weight(.semibold))
@@ -116,6 +149,15 @@ struct GlanceUsageHistory: View {
                 .chartLegend(position: .bottom, alignment: .leading)
                 .frame(height: 91)
                 .accessibilityLabel("\(row.title) quota history, \(range.rawValue)")
+            }
+            if !earlyResets.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Early Resets").font(.caption2.weight(.semibold))
+                    ForEach(earlyResets) { reset in
+                        Text("\(reset.label) · \(reset.date.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .onAppear(perform: reload)
