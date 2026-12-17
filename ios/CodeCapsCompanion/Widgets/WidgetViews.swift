@@ -633,8 +633,13 @@ struct ProviderFocusView: View {
             // drops the ring.  A ring reads as a quantity, and "100%" beside a
             // plan nobody can use is the most misleading quantity there is.
             if let atCap = platform.atCapWindow() {
-                atCapGauge(window: atCap)
-                    .frame(width: 70, height: 70)
+                VStack(spacing: 2) {
+                    atCapGauge(window: atCap)
+                        .frame(width: 70, height: platform.weeklyBesideCap(atCap) == nil ? 70 : 48)
+                    if let weekly = platform.weeklyBesideCap(atCap) {
+                        WidgetMeterRow(window: weekly, captionFont: 8, percentFont: 10, barHeight: 4)
+                    }
+                }
             } else {
                 ZStack {
                     Circle()
@@ -844,6 +849,10 @@ struct AccessoryView: View {
                             caption: atCap.caption,
                             font: 9
                         )
+                        if let weekly = platform.weeklyBesideCap(atCap) {
+                            WidgetMeterRow(window: weekly, captionFont: 8, percentFont: 10, barHeight: 4,
+                                           showsCountdown: false)
+                        }
                     }
 
                 case .accessoryInline:

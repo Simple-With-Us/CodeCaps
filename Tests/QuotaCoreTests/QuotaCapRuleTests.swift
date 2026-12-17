@@ -49,6 +49,29 @@ final class QuotaCapRuleTests: XCTestCase {
         )
     }
 
+    func testWeeklyCompanionOnlyWhenFiveHourCapHasUsableWeeklyHeadroom() {
+        struct Reading: Equatable {
+            let cadence: String
+            let percent: Double?
+            var eligible = true
+        }
+        func companion(_ cap: String, _ readings: [Reading]) -> Reading? {
+            QuotaCapRule.weeklyCompanion(
+                capCadence: cap, windows: readings, cadence: { $0.cadence },
+                remaining: { $0.percent }, isEligible: { $0.eligible }
+            )
+        }
+        let short = Reading(cadence: "5-hour", percent: 0)
+        let weekly = Reading(cadence: "7-day", percent: 78)
+        XCTAssertEqual(companion("5-hour", [short, weekly]), weekly)
+        XCTAssertNil(companion("7-day", [short, weekly]))
+        XCTAssertNil(companion("5-hour", [short]))
+        XCTAssertNil(companion("5-hour", [.init(cadence: "7-day", percent: nil)]))
+        XCTAssertNil(companion("5-hour", [.init(cadence: "7-day", percent: 80, eligible: false)]))
+        XCTAssertNil(companion("5-hour", [.init(cadence: "7-day", percent: 0), weekly]))
+        XCTAssertNil(companion("5-hour", [.init(cadence: "1-month", percent: 80)]))
+    }
+
     // MARK: - A stale window never binds the cap
 
     /// Owner 2026-10-22: the xAI row read "7-day cap" while the sidebar beside

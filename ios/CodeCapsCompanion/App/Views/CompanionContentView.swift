@@ -1153,6 +1153,17 @@ public struct CompanionQuotaRow: View {
                     Text(reset).font(.caption).foregroundStyle(CompanionTheme.supporting)
                 }
                 if let extraAllowance { extraMeter(extraAllowance) }
+                if let capped = item.atCapWindow(scope: .allSources),
+                   let weekly = QuotaCapRule.weeklyCompanion(
+                       capCadence: capped.atCapCadenceLabel, windows: windows,
+                       cadence: { $0.atCapCadenceLabel }, remaining: { $0.remainingPercent },
+                       isEligible: {
+                           $0.isFresh() && !$0.isMasked && !$0.isSupplementaryVideoQuota
+                               && !$0.isScopedPoolAllowance && !$0.isSubModelLimit
+                       }
+                   ) {
+                    meter(for: weekly)
+                }
                 sharedSourceLabel
             }
             .multilineTextAlignment(.center)

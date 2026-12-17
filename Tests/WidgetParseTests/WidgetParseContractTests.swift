@@ -64,6 +64,30 @@ final class WidgetParseContractTests: XCTestCase {
         XCTAssertNil(selected.overviewPair(now: now))
     }
 
+    func testWidgetPreservesRealWeeklyBarBesideFiveHourCap() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let cap = WidgetWindowItem(id: "5h", label: "5-hour window", cadence: "5h",
+                                   remainingPercent: 0, resetAt: now.addingTimeInterval(3600),
+                                   observedAt: now)
+        let weekly = WidgetWindowItem(id: "7d", label: "Weekly cap", cadence: "7d",
+                                      remainingPercent: 67, resetAt: now.addingTimeInterval(86_400),
+                                      observedAt: now)
+        let model = WidgetWindowItem(id: "model", label: "Model limit", cadence: "7d",
+                                     remainingPercent: 90, resetAt: weekly.resetAt, observedAt: now,
+                                     isModelDetail: true)
+        let platform = WidgetPlatformItem(id: "claude", providerKey: "anthropic", title: "Claude",
+                                          subtitle: "", remainingPercent: 0, resetAt: cap.resetAt,
+                                          windows: [cap, model, weekly])
+        XCTAssertEqual(platform.atCapWindow(now: now), cap)
+        let projected = try XCTUnwrap(platform.weeklyBesideCap(cap, now: now))
+        XCTAssertEqual(projected.id, weekly.id)
+        XCTAssertEqual(projected.remainingPercent, weekly.remainingPercent)
+        XCTAssertEqual(projected.resetAt, weekly.resetAt)
+        XCTAssertEqual(projected.barQualifier, "weekly")
+        XCTAssertNil(platform.weeklyBesideCap(weekly, now: now))
+        XCTAssertNil(platform.weeklyBesideCap(cap, now: now.addingTimeInterval(86_401)))
+    }
+
     func testWidgetQuotaSelectionIsPerWindowAndDoesNotFallBack() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let quick = WidgetWindowItem(id: "quota", label: "5-hour window", cadence: "5h",

@@ -1664,6 +1664,19 @@ func glanceAtCapCadenceLabel(_ snapshot: QuotaWindowSnapshot) -> String {
     )
 }
 
+func glanceWeeklyBesideCap(
+    _ cap: QuotaWindowSnapshot, windows: [QuotaWindowSnapshot]
+) -> QuotaWindowSnapshot? {
+    QuotaCapRule.weeklyCompanion(
+        capCadence: glanceAtCapCadenceLabel(cap), windows: windows,
+        cadence: glanceAtCapCadenceLabel, remaining: { $0.remainingPercent },
+        isEligible: {
+            $0.isFresh && !$0.window.isSupplementaryVideoQuota
+                && !$0.window.isScopedPoolAllowance && !$0.window.isSubModelLimit
+        }
+    )
+}
+
 /// One-line cap summary: "7-day cap resets in 1d 13h".
 ///
 /// The wording lives in `QuotaWindowVocabulary.atCapSummary` so the phone
@@ -1945,6 +1958,13 @@ struct GlanceMeterColumns: View {
                 .multilineTextAlignment(.center)
                 .frame(width: Metrics.glanceMeterWidth)
                 column(extra)
+            }
+        } else if let atCap,
+                  let weekly = glanceWeeklyBesideCap(atCap, windows: [short, long].compactMap { $0 }) {
+            HStack(spacing: Metrics.glanceMeterGroupGap) {
+                GlanceAtCap(snapshot: atCap, now: now)
+                    .frame(width: Metrics.glanceMeterWidth)
+                column(weekly)
             }
         } else if let atCap {
             GlanceAtCap(snapshot: atCap, now: now, spansFullMeterRow: true)
@@ -2562,6 +2582,9 @@ struct GlanceRow: View {
         // something the row no longer displays.  Say the cap instead.
         if let atCap = percent == nil ? nil : row.atCapWindow {
             parts.append(GlanceAtCap(snapshot: atCap, now: now).spokenDescription)
+            if let weekly = glanceWeeklyBesideCap(atCap, windows: [meters.short, meters.long].compactMap({ $0 })) {
+                parts.append(glanceMetersSpeech([weekly], now: now))
+            }
         } else {
             let meterSpeech = glanceMetersSpeech([meters.short, meters.long], now: now)
             if meterSpeech.isEmpty {
