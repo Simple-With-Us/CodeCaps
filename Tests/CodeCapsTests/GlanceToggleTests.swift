@@ -321,14 +321,14 @@ final class GlanceToggleTests: XCTestCase {
         }
     }
 
-    func testAFleetMiniMaxRowNeverExpands() {
+    func testFleetMiniMaxOmitsExtraMetersButKeepsGlanceHistory() {
         let minimax = DisplaySection.rows(for: QuotaPlatformSection(
             providerKey: "minimax", providerLabel: "MiniMax", via: nil, expected: true, windows: []), now: now)[0]
-        XCTAssertFalse(glanceRowAllowsExpansion(minimax, origin: .fleet))
-        XCTAssertTrue(glanceRowAllowsExpansion(minimax, origin: .local), "the local MiniMax row still opens")
+        XCTAssertFalse(glanceRowShowsExtraMeters(minimax, origin: .fleet))
+        XCTAssertTrue(glanceRowShowsExtraMeters(minimax, origin: .local))
         let claude = DisplaySection.rows(for: QuotaPlatformSection(
             providerKey: "anthropic", providerLabel: "Claude", via: nil, expected: true, windows: []), now: now)[0]
-        XCTAssertTrue(glanceRowAllowsExpansion(claude, origin: .fleet))
+        XCTAssertTrue(glanceRowShowsExtraMeters(claude, origin: .fleet))
     }
 
     func testOneColourMarksFollowLightAndDarkAndBrandColoursStay() {
@@ -497,4 +497,46 @@ final class GlanceToggleTests: XCTestCase {
     func testTheRowStillFitsThePopoverWithTheAlarmBellShowing() {
         XCTAssertLessThanOrEqual(Metrics.glanceRowIntrinsicWidth, Metrics.glanceWidth)
     }
+
+    func testGlanceHistoryHonoursSelectedRangeAndKeepsMissingSeriesSeparate() {
+        let window = QuotaWindow(id: "mini-week", provider: "MiniMax", providerKey: "minimax",
+                                 label: "Weekly", remainingPercent: 67, window: "7d",
+                                 occurredAt: "2026-09-21T00:00:00Z", source: "MiniMax")
+        let section = QuotaPlatformSection(providerKey: window.canonicalProviderKey,
+                                           providerLabel: "MiniMax", via: nil, expected: true,
+                                           windows: [QuotaWindowSnapshot(window: window, now: now)])
+        let row = DisplaySection.rows(for: section, now: now)[0]
+        func sample(_ id: String, ago: TimeInterval, percent: Double?) -> AnomalyDetector.Sample {
+            .init(providerKey: row.providerKey, windowId: id,
+                  observedAt: now.addingTimeInterval(-ago), remainingPercent: percent)
+        }
+        let samples = [sample("mini-week", ago: 90_000, percent: 75),
+                       sample("mini-week", ago: 600, percent: 67),
+                       sample("mini-week", ago: 500, percent: nil),
+                       sample("other-window", ago: 400, percent: 33)]
+        let day = GlanceHistoryPoint.build(row: row, samples: samples, now: now, range: .day)
+        XCTAssertEqual(day.map(\.percent), [67])
+        XCTAssertTrue(day.allSatisfy(\.isIsolated))
+        let week = GlanceHistoryPoint.build(row: row, samples: samples, now: now, range: .week)
+        XCTAssertEqual(week.map(\.percent), [75, 67])
+    }
+
+    func testMenuRowWithoutReadingsStillMakesRoomForCompactHistory() throws {
+        let section = QuotaPlatformSection(providerKey: "minimax", providerLabel: "MiniMax",
+                                           via: nil, expected: true, windows: [])
+        let row = try XCTUnwrap(DisplaySection.rows(for: section, now: now).first)
+        func height(expanded: Bool) -> CGFloat {
+            let root = GlanceRow(row: row, now: now, issue: nil, origin: .fleet,
+                                 markStyle: .standard, showsExtraMeters: false, isExpanded: expanded,
+                                 historyModel: model, onTap: {})
+                .frame(width: Metrics.glanceWidth)
+                .fixedSize(horizontal: false, vertical: true)
+            return NSHostingView(rootView: root).fittingSize.height
+        }
+        let collapsed = height(expanded: false)
+        let expanded = height(expanded: true)
+        XCTAssertGreaterThanOrEqual(expanded - collapsed, collapsed * 2)
+        XCTAssertLessThanOrEqual(expanded - collapsed, collapsed * 5)
+    }
+
 }
