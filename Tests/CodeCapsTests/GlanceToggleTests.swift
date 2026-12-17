@@ -585,4 +585,37 @@ final class GlanceToggleTests: XCTestCase {
                                            now.addingTimeInterval(-9 * 3600)])
     }
 
+
+    func testEarlyWeeklyRefillSurvivesANominalFiveHourRefreshInTheSamePoll() {
+        func window(_ id: String, _ label: String) -> QuotaWindow {
+            QuotaWindow(id: id, provider: "MiniMax", providerKey: "minimax", label: label,
+                        remainingPercent: 100, window: label,
+                        occurredAt: "2026-09-21T00:00:00Z", source: "MiniMax")
+        }
+        let week = window("test-week", "7d")
+        let short = window("test-short", "5h")
+        let section = QuotaPlatformSection(providerKey: week.canonicalProviderKey,
+                                           providerLabel: "MiniMax", via: nil, expected: true,
+                                           windows: [week, short].map { QuotaWindowSnapshot(window: $0, now: now) })
+        let row = DisplaySection.rows(for: section, now: now)[0]
+        func sample(_ window: QuotaWindow, at time: Date, _ remaining: Double,
+                    due: Date, period: Date) -> AnomalyDetector.Sample {
+            .init(providerKey: window.canonicalProviderKey, windowId: window.id,
+                  observedAt: time, remainingPercent: remaining, accountKey: "same-account",
+                  resetAt: due, periodStart: period)
+        }
+        let prior = now.addingTimeInterval(-300)
+        let oldStart = now.addingTimeInterval(-6 * 86_400)
+        let dueNextDay = now.addingTimeInterval(86_400)
+        let oldWeek = sample(week, at: prior, 43, due: dueNextDay, period: oldStart)
+        let oldShort = sample(short, at: prior, 22, due: now, period: now.addingTimeInterval(-18_000))
+        let freshShort = sample(short, at: now, 100, due: now.addingTimeInterval(18_000), period: now)
+        XCTAssertEqual(HistoryResetClassifier.displayEvent(previous: oldShort, current: freshShort), .nominalRefresh)
+        for nextStart in [oldStart, now] {
+            let freshWeek = sample(week, at: now, 100, due: dueNextDay, period: nextStart)
+            let resets = GlanceEarlyReset.latest(row: row, samples: [oldShort, oldWeek, freshWeek, freshShort], now: now)
+            XCTAssertEqual(resets.map(\.windowID), ["test-week"])
+        }
+    }
+
 }

@@ -2,6 +2,51 @@ import Charts
 import QuotaCore
 import SwiftUI
 
+extension HistoryResetClassifier {
+    /// Display-only classification for the history panels. Alarm scheduling
+    /// keeps its own rules. A known previous deadline is required to present
+    /// a refill as early; the readings cannot establish who triggered it.
+    enum DisplayEvent: Equatable, Sendable {
+        case earlyReset, nominalRefresh, likelyPlanChange
+    }
+
+    static func displayEvent(previous: AnomalyDetector.Sample?,
+                                    current: AnomalyDetector.Sample) -> DisplayEvent? {
+        guard let previous,
+              previous.providerKey == current.providerKey,
+              previous.windowId == current.windowId,
+              previous.accountKey == current.accountKey,
+              previous.observedAt < current.observedAt,
+              let before = previous.remainingPercent,
+              let after = current.remainingPercent,
+              (0...100).contains(before), (0...100).contains(after) else { return nil }
+
+        let expected = previous.resetAt.flatMap { $0 > previous.observedAt ? $0 : nil }
+        let early = expected.map {
+            current.observedAt < $0.addingTimeInterval(-ResetAlarmPolicy.resetDriftTolerance)
+        } ?? false
+        let result = classify(
+            observedAt: current.observedAt, remainingPercent: after,
+            resetAt: current.resetAt, periodStart: early ? nil : current.periodStart,
+            previousObservedAt: previous.observedAt, previousRemainingPercent: before,
+            previousResetAt: expected, previousPeriodStart: early ? nil : previous.periodStart
+        )
+        if early {
+            // Providers can change the period anchor as part of the reset.
+            // This is early if it replenished quota before the old deadline.
+            let startedEarly = current.periodStart.map {
+                $0 > previous.observedAt && $0 <= current.observedAt && $0 != previous.periodStart
+            } ?? false
+            if result.isVendorReset ||
+                (startedEarly && after >= ResetAlarmPolicy.vendorRestoreLevel && after >= before + 5) {
+                return .earlyReset
+            }
+            return result.isPlanChange ? .likelyPlanChange : nil
+        }
+        return result.isScheduledReset ? .nominalRefresh : nil
+    }
+}
+
 private enum HistorySpan: String, CaseIterable, Identifiable {
     case day = "24h"
     case week = "7d"
