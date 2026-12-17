@@ -1257,6 +1257,13 @@ struct PipWidgetView: View {
                 } else {
                     words.frame(maxWidth: max(0, available - identity), alignment: .leading)
                 }
+            } else if let atCap,
+                      let weekly = glanceWeeklyBesideCap(atCap, windows: windows) {
+                HStack(spacing: PipMetrics.meterSpacing) {
+                    pipAtCap(atCap, detail: detail)
+                    pipMeter(weekly, detail: detail, expandedCadence: expandedCadence)
+                        .frame(maxWidth: .infinity)
+                }
             } else if let atCap {
                 pipAtCap(atCap, detail: detail)
             } else {

@@ -991,6 +991,21 @@ public enum QuotaCapRule {
             .max { (windows[$0].resetAt ?? .distantPast) < (windows[$1].resetAt ?? .distantPast) }
     }
 
+    /// Presentation-only exception: a 5h cap still blocks use, but a real,
+    /// unspent weekly window is useful context beside its reset message.
+    public static func weeklyCompanion<Window>(
+        capCadence: String,
+        windows: [Window],
+        cadence: (Window) -> String,
+        remaining: (Window) -> Double?,
+        isEligible: (Window) -> Bool
+    ) -> Window? {
+        guard capCadence == "5-hour" else { return nil }
+        let weekly = windows.filter { cadence($0) == "7-day" && isEligible($0) }
+        guard !weekly.contains(where: { isAtCap(remainingPercent: remaining($0)) }) else { return nil }
+        return weekly.first { (bounded(remaining($0)) ?? 0) > spentThreshold }
+    }
+
     /// A reading bounded for display:  nil when there is no reading or it
     /// is not a finite number, otherwise clamped into 0...100.
     ///

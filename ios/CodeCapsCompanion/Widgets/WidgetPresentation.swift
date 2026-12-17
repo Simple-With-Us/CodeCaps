@@ -426,6 +426,19 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
             .min { ($0.resetAt ?? .distantFuture) < ($1.resetAt ?? .distantFuture) }
     }
 
+    func weeklyBesideCap(_ cap: WidgetWindowItem, now: Date = Date()) -> WidgetWindowItem? {
+        QuotaCapRule.weeklyCompanion(
+            capCadence: QuotaWindowVocabulary.atCapCadence(cadence: cap.cadence, resetAt: cap.resetAt),
+            windows: windows,
+            cadence: { QuotaWindowVocabulary.atCapCadence(cadence: $0.cadence, resetAt: $0.resetAt) },
+            remaining: { $0.remainingPercent },
+            isEligible: {
+                $0.isFresh(now: now) && !$0.isMasked && !$0.isModelDetail
+                    && !$0.isExtraAllowance && !$0.isSupplementaryVideoQuota
+            }
+        )
+    }
+
     /// A separate extra balance remains visible even while the weekly window
     /// is spent. This does not change whether the weekly window is at cap.
     public var usableMuseExtra: WidgetWindowItem? {

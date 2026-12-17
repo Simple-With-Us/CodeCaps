@@ -145,7 +145,24 @@ struct PlanAtCapRow: View {
     static let label = "At Cap"
 
     var body: some View {
-        if !showsPlatformName {
+        if let weekly = platform.weeklyBesideCap(window) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    if showMark {
+                        ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: markSize)
+                    }
+                    if showsPlatformName {
+                        Text(platform.title).font(.system(size: titleFont, weight: .semibold)).lineLimit(1)
+                    }
+                    Text(WidgetPresentation.capCountdownText(window: window, now: Date()))
+                        .font(.system(size: captionFont, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                WidgetMeterRow(window: weekly, captionFont: captionFont, percentFont: percentFont, barHeight: 4)
+            }
+            .accessibilityElement(children: .combine)
+        } else if !showsPlatformName {
             HStack(spacing: 5) {
                 ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: markSize)
                 Text(WidgetPresentation.capCountdownText(window: window, now: Date()))
@@ -587,8 +604,8 @@ struct PhoneWidgetPlanRow: View {
             if let cap = platform.atCapWindow(now: now) {
                 HStack(alignment: .top, spacing: 6) {
                     capStatus(cap)
-                    if let extra = confirmedExtra {
-                        PhoneWidgetMeter(window: extra, now: now, usesLargerBar: !showsPlatformName)
+                    if let companion = confirmedExtra ?? platform.weeklyBesideCap(cap, now: now) {
+                        PhoneWidgetMeter(window: companion, now: now, usesLargerBar: !showsPlatformName)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -782,6 +799,8 @@ struct MacWidgetPlanRow: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 if let extra, extra.isExtraAllowance && extra.isFresh(now: now) {
                     meter(extra)
+                } else if let weekly = platform.weeklyBesideCap(cap, now: now) {
+                    meter(weekly)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -836,7 +855,8 @@ struct PlanGrid: View {
     private var hasMacPair: Bool {
         platforms.contains { platform in
             guard let pair = macPair(platform) else { return false }
-            return platform.atCapWindow(now: now) == nil
+            let cap = platform.atCapWindow(now: now)
+            return cap == nil || cap.flatMap { platform.weeklyBesideCap($0, now: now) } != nil
                 || (pair.window2.isExtraAllowance && pair.window2.isFresh(now: now))
         }
     }

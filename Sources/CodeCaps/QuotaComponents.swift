@@ -1200,6 +1200,13 @@ struct PlatformCard: View {
                              masked: row.isMasked(extra))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            } else if let weekly = glanceWeeklyBesideCap(atCap, windows: displayedWindows.filter({ !row.isMasked($0) })) {
+                HStack(alignment: .top, spacing: 16) {
+                    GlanceAtCap(snapshot: atCap, now: now)
+                    QuotaRow(snapshot: weekly, now: now, sourceFailed: issue != nil,
+                             compact: compact, masked: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             } else {
                 GlanceAtCap(snapshot: atCap, now: now, spansFullMeterRow: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
