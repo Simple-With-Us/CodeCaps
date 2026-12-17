@@ -38,10 +38,10 @@ struct GlanceHistoryPoint: Identifiable {
             let gap = ResetAlarmCadence.chartGapLimit(token: window.window, label: window.label,
                                                        providerKey: row.providerKey)
             return AnomalyDetector.historySegments(samples: readings, now: now, maxGap: gap)
-                .enumerated().flatMap { segmentIndex, segment in
+                .enumerated().flatMap { segmentIndex, segment -> [Self] in
                     let series = "\(id):\(segmentIndex)"
                     return segment.sorted { $0.observedAt < $1.observedAt }.enumerated()
-                        .compactMap { pointIndex, sample in
+                        .compactMap { pointIndex, sample -> Self? in
                             guard let percent = sample.remainingPercent else { return nil }
                             return Self(id: "\(series):\(pointIndex)", series: series, label: displayLabel,
                                         date: sample.observedAt, percent: min(100, max(0, percent)),
