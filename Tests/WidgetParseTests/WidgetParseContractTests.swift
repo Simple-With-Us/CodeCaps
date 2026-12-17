@@ -79,7 +79,11 @@ final class WidgetParseContractTests: XCTestCase {
                                           subtitle: "", remainingPercent: 0, resetAt: cap.resetAt,
                                           windows: [cap, model, weekly])
         XCTAssertEqual(platform.atCapWindow(now: now), cap)
-        XCTAssertEqual(platform.weeklyBesideCap(cap, now: now), weekly)
+        let projected = try XCTUnwrap(platform.weeklyBesideCap(cap, now: now))
+        XCTAssertEqual(projected.id, weekly.id)
+        XCTAssertEqual(projected.remainingPercent, weekly.remainingPercent)
+        XCTAssertEqual(projected.resetAt, weekly.resetAt)
+        XCTAssertEqual(projected.generatedBarQualifier, "weekly")
         XCTAssertNil(platform.weeklyBesideCap(weekly, now: now))
         XCTAssertNil(platform.weeklyBesideCap(cap, now: now.addingTimeInterval(86_401)))
     }
