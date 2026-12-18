@@ -671,6 +671,7 @@ private struct PhoneWidgetMeter: View {
     private let cadenceWidth: CGFloat = 18
     private let valueWidth: CGFloat = 34
     @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
+    @Environment(\.colorScheme) private var colorScheme
 
     private var fraction: Double? {
         guard !window.isMasked, let percent = window.remainingPercent, percent.isFinite else { return nil }
@@ -707,15 +708,15 @@ private struct PhoneWidgetMeter: View {
                     Text(window.displayPercent).monospacedDigit()
                 }
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                .foregroundStyle(isCurrent ? Color.primary : WidgetColors.meterCaption(colorScheme))
                 .lineLimit(1).minimumScaleFactor(0.72)
                 if isCurrent, let fraction {
                     MiniProgressBar(fraction: fraction,
                                     color: WidgetPresentation.quotaBarRemainingColor,
                                     elapsedFraction: window.elapsedFraction(now: now),
-                                    hasReading: true, height: usesLargerBar ? 5 : 4)
+                                    hasReading: true, height: usesLargerBar ? 6 : 5)
                 } else {
-                    Color.clear.frame(height: usesLargerBar ? 5 : 4)
+                    Color.clear.frame(height: usesLargerBar ? 6 : 5)
                 }
             } else {
                 HStack(spacing: 3) {
@@ -729,7 +730,7 @@ private struct PhoneWidgetMeter: View {
                             .overlay {
                                 Text(window.displayPercent)
                                     .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(WidgetColors.meterCaption(colorScheme))
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         Color.clear.frame(width: valueWidth)
@@ -739,7 +740,7 @@ private struct PhoneWidgetMeter: View {
                                             color: WidgetPresentation.quotaBarRemainingColor,
                                             elapsedFraction: window.elapsedFraction(now: now),
                                             hasReading: true,
-                                            height: usesLargerBar ? 7 : 6)
+                                            height: usesLargerBar ? 8 : 7)
                                 .frame(minWidth: 7)
                         } else {
                             Color.clear.frame(minWidth: 7, maxWidth: .infinity)
@@ -756,8 +757,8 @@ private struct PhoneWidgetMeter: View {
                 .frame(height: 15)
             }
             Text(footer)
-                .font(.system(size: 8, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                .foregroundStyle(WidgetColors.meterCaption(colorScheme))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
