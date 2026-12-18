@@ -94,6 +94,20 @@ enum WidgetColors {
     }
 
     static let teal = Color(red: 0.15, green: 0.72, blue: 0.68)
+
+    static func meterRemaining(light: Color, scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.40, green: 0.89, blue: 0.84) : light
+    }
+
+    static func meterUsed(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 1.0, green: 0.52, blue: 0.52)
+                        : Color(red: 0.65, green: 0.12, blue: 0.20)
+    }
+
+    static func meterCaption(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.86, green: 0.90, blue: 0.93)
+                        : Color(red: 0.16, green: 0.21, blue: 0.26)
+    }
 }
 
 // MARK: - Provider Mark / Icon View
@@ -226,12 +240,12 @@ struct MiniProgressBar: View {
                     HStack(spacing: 0) {
                         if usedW > 0 {
                             Rectangle()
-                                .fill(markStyle == .brand ? Color(red: 0.86, green: 0.22, blue: 0.22) : Color.primary.opacity(0.30))
+                                .fill(markStyle == .brand ? WidgetColors.meterUsed(colorScheme) : Color.primary.opacity(0.38))
                                 .frame(width: usedW)
                         }
                         if remW > 0 {
                             Rectangle()
-                                .fill(markStyle == .brand ? color : Color.primary.opacity(0.76))
+                                .fill(markStyle == .brand ? WidgetColors.meterRemaining(light: color, scheme: colorScheme) : Color.primary.opacity(0.86))
                                 .frame(width: remW)
                         }
                     }
