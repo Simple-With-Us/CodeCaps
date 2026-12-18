@@ -517,6 +517,31 @@ public struct WidgetPlatformItem: Identifiable, Equatable, Sendable {
         return dualWindows(now: now)
     }
 
+    /// iPhone overview can keep the last known short reading beside a current
+    /// weekly reading. It renders that reading as stale, never as live headroom.
+    /// The snapshot's intake has already rejected expired third-party copies.
+    func phoneOverviewWindows(_ mode: WidgetQuotasPerProvider, pick: WidgetWindowPick,
+                              now: Date) -> [WidgetWindowItem] {
+        guard mode == .twoIfAvailable else { return controllingWindow(pick).map { [$0] } ?? [] }
+        if let pair = overviewPair(now: now) { return [pair.window1, pair.window2] }
+        let known = primaryWindows.filter {
+            !$0.isMasked && !$0.isExtraAllowance && $0.remainingPercent?.isFinite == true
+                && !QuotaCapRule.isSubModelLimit(providerKey: providerKey, id: $0.id, label: $0.label)
+                && !QuotaCapRule.isScopedPoolAllowance(providerKey: providerKey, id: $0.id, label: $0.label)
+        }
+        if !usesExplicitQuotaSelection,
+           let weekly = known.first(where: { $0.cadenceToken == "7d" && $0.isFresh(now: now) }),
+           let short = known.filter({ $0.cadenceToken == "5h" && !$0.isFresh(now: now) })
+               .max(by: { ($0.observedAt ?? .distantPast) < ($1.observedAt ?? .distantPast) }) {
+            return [short, weekly]
+        }
+        guard let single = controllingWindow(pick) else { return [] }
+        if let extra = usableMuseExtra, extra.isCountOnly, extra.id != single.id, extra.isFresh(now: now) {
+            return [single, extra]
+        }
+        return [single]
+    }
+
     /// The pair of windows that represent this plan when a row displays two quota bars side by side.
     ///
     /// The pair is chosen by the shared rule (`QuotaWindowPairing.meterPair`),
