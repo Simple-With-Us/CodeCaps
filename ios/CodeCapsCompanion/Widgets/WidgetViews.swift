@@ -113,6 +113,10 @@ struct ProviderMarkView: View {
         self.size = size
     }
 
+    static func usesTemplate(for asset: String, style: WidgetMarkStyle) -> Bool {
+        style != .brand || asset == "provider-openai" || asset == "provider-zai"
+    }
+
     var body: some View {
         if let custom = customMarkImage() {
             custom
@@ -124,7 +128,7 @@ struct ProviderMarkView: View {
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
         } else if let asset = assetName(for: providerKey), let image = bundledImage(named: asset) {
             image
-                .renderingMode(markStyle != .brand || asset == "provider-zai" ? .template : .original)
+                .renderingMode(Self.usesTemplate(for: asset, style: markStyle) ? .template : .original)
                 .resizable()
                 .scaledToFit()
                 .foregroundStyle(.primary)
@@ -365,10 +369,11 @@ struct OverviewSmallView: View {
     /// the same as on the larger widgets.
     @ViewBuilder
     private func smallRow(_ platform: WidgetPlatformItem) -> some View {
+        let showsName = !prefersPhoneOverviewRows || entry.showsPlatformNames
         let bar = PlanBarRow(
             platform: platform,
             pick: pick,
-            markSize: 13,
+            markSize: showsName ? 13 : 15,
             titleFont: 11.5,
             captionFont: 8.5,
             percentFont: 11.5,
@@ -376,7 +381,7 @@ struct OverviewSmallView: View {
             usesMeterLayout: true,
             showsCountdown: false,
             showsCadenceToken: false,
-            showsPlatformName: !prefersPhoneOverviewRows || entry.showsPlatformNames
+            showsPlatformName: showsName
         )
         if entry.detailLevel == .compact {
             bar
@@ -426,7 +431,9 @@ struct OverviewSmallView: View {
 // MARK: - Overview Medium View
 
 struct OverviewMediumView: View {
-    static let automaticHeader: WidgetHeaderStyle = .trackedCount
+    static func automaticHeader(usesPhoneRows: Bool) -> WidgetHeaderStyle {
+        usesPhoneRows ? .none : .trackedCount
+    }
 
     let entry: CodeCapsWidgetEntry
     var pick: WidgetWindowPick = .mostUrgent
@@ -454,7 +461,7 @@ struct OverviewMediumView: View {
             .padding(14)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                OverviewHeader(entry: entry, automatic: Self.automaticHeader, shown: displayed.count, size: 15)
+                OverviewHeader(entry: entry, automatic: Self.automaticHeader(usesPhoneRows: usesPhoneRows), shown: displayed.count, size: 15)
 
                 PlanGrid(
                     platforms: displayed,
@@ -513,7 +520,7 @@ struct OverviewLargeView: View {
                 .padding(14)
         } else {
             VStack(alignment: .leading, spacing: 7) {
-                OverviewHeader(entry: entry, automatic: .trackedCount, shown: displayed.count, size: 16)
+                OverviewHeader(entry: entry, automatic: OverviewMediumView.automaticHeader(usesPhoneRows: usesPhoneRows), shown: displayed.count, size: 16)
 
                 PlanGrid(
                     platforms: displayed,
