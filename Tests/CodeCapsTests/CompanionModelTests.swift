@@ -162,9 +162,12 @@ final class CompanionModelTests: XCTestCase {
                        "the fallback stamp reads the snapshot file's age, not only the first time")
     }
 
-    /// The companion maps Kimi and Z.ai to the supplied marks, and neither
-    /// lands in the monochrome list: the catalog carries colour vectors with
-    /// dark appearances, so both render in colour and stay legible (CC-212).
+    /// The companion maps Kimi and Z.ai to the supplied marks. Kimi stays
+    /// out of the monochrome list: its catalog asset is a colour vector with
+    /// dark appearances, so it renders in colour and stays legible (CC-212).
+    /// The Z.ai asset is a single-fill mark (dark navy in Light, white in
+    /// Dark), so it joins the monochrome list and the companion renders the
+    /// same adaptive silhouette as the widget.
     func testCompanionMapsKimiAndZAIProviderAliasesToLogos() throws {
         // CC-224 moved the provider-to-mark routing into the shared
         // `CompanionProviderMarkAssets.catalogAssetName`, so both the companion
@@ -183,8 +186,10 @@ final class CompanionModelTests: XCTestCase {
         let view = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("ios/CodeCapsCompanion/App/Views/CompanionContentView.swift"), encoding: .utf8)
-        XCTAssertFalse(view.contains("\"provider-zai\""),
-                       "Z.ai keeps its colour mark, so it must not join the monochrome list")
+        XCTAssertFalse(view.contains("\"provider-kimi\""),
+                       "Kimi keeps its colour mark, so it must not join the monochrome list")
+        XCTAssertTrue(view.contains("\"provider-zai\""),
+                      "the one-colour Z.ai/ZCode mark joins the monochrome list, matching the widget's adaptive silhouette")
     }
 
     func testCompanionResolvesCanonicalPlatformDisplayTitles() throws {
