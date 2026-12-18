@@ -584,9 +584,11 @@ struct PhoneWidgetPlanRow: View {
 
     var compactColumns = false
 
+    private var logoSize: CGFloat { showsPlatformName ? 14 : (compactColumns ? 16 : 18) }
+
     private var identity: some View {
         HStack(spacing: 4) {
-            ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: 14)
+            ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: logoSize)
             if showsPlatformName {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 11, weight: .semibold))
@@ -652,7 +654,7 @@ struct PhoneWidgetPlanRow: View {
             }
         } else {
             HStack(spacing: 7) {
-                identity.frame(width: showsPlatformName ? 90 : 16, alignment: .leading)
+                identity.frame(width: showsPlatformName ? 90 : logoSize, alignment: .leading)
                 meters.frame(maxWidth: .infinity)
                 detailsButton
             }
