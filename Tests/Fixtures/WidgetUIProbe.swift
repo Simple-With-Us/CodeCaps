@@ -342,6 +342,16 @@ import AppIntents
      .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-\(label)-\(width).png"))
    }
   }
+  for columns in [1, 2] {
+   for mode in [WidgetQuotasPerProvider.oneQuota, .twoIfAvailable] {
+    let entry = CodeCapsWidgetEntry(date: now, platforms: [platform])
+    let content = OverviewMediumView(entry: entry, columns: columns, quotasPerProvider: mode, usesPhoneRows: true)
+     .frame(width: 338, height: 158).background(.white).environment(\.colorScheme, .light)
+    guard let image = ImageRenderer(content: content).cgImage else { fatalError("iPhone quota layout did not render") }
+    try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+     .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-quotas-\(columns)-\(mode.rawValue).png"))
+   }
+  }
   print("PASS: iPhone widget preserves names by default and renders logos-only layouts")
  }
  @MainActor static func renderAutomaticWidgetHeader() throws {

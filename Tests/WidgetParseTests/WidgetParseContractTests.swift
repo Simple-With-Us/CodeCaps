@@ -64,6 +64,37 @@ final class WidgetParseContractTests: XCTestCase {
         XCTAssertNil(selected.overviewPair(now: now))
     }
 
+    func testPhoneOverviewPairsFreshWindowsAndNeverPaintsAnEndedWindowAsFresh() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let weekly = WidgetWindowItem(id: "weekly", label: "Weekly cap", cadence: "7d",
+                                      remainingPercent: 67, resetAt: now.addingTimeInterval(86_400),
+                                      observedAt: now)
+        let short = WidgetWindowItem(id: "short", label: "5-hour window", cadence: "5h",
+                                     remainingPercent: 42, resetAt: now.addingTimeInterval(3_600),
+                                     observedAt: now)
+        let ended = WidgetWindowItem(id: "ended", label: "5-hour window", cadence: "5h",
+                                     remainingPercent: 0, resetAt: now.addingTimeInterval(-3_600),
+                                     observedAt: now.addingTimeInterval(-7_200))
+        func overview(_ windows: [WidgetWindowItem], explicit: Bool = false) -> WidgetPlatformItem {
+            WidgetPlatformItem(id: "claude", providerKey: "anthropic", title: "Claude", subtitle: "",
+                               remainingPercent: 67, resetAt: weekly.resetAt,
+                               windows: windows, usesExplicitQuotaSelection: explicit)
+        }
+
+        let fresh = overview([short, weekly])
+        XCTAssertEqual(fresh.phoneOverviewWindows(.twoIfAvailable, pick: .mostUrgent, now: now), [short, weekly])
+        XCTAssertEqual(fresh.phoneOverviewWindows(.oneQuota, pick: .mostUrgent, now: now), [short])
+        let rolledOver = overview([ended, weekly])
+        let pair = rolledOver.phoneOverviewWindows(.twoIfAvailable, pick: .mostUrgent, now: now)
+        XCTAssertEqual(pair, [ended, weekly])
+        XCTAssertFalse(try XCTUnwrap(pair.first).isFresh(now: now))
+        XCTAssertNil(rolledOver.atCapWindow(now: now), "an expired zero must not put the row at cap")
+        XCTAssertEqual(overview([weekly], explicit: true)
+            .phoneOverviewWindows(.twoIfAvailable, pick: .mostUrgent, now: now), [weekly])
+        XCTAssertEqual(overview([weekly])
+            .phoneOverviewWindows(.twoIfAvailable, pick: .mostUrgent, now: now), [weekly])
+    }
+
     func testWidgetPreservesRealWeeklyBarBesideFiveHourCap() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let cap = WidgetWindowItem(id: "5h", label: "5-hour window", cadence: "5h",
