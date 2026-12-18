@@ -584,9 +584,11 @@ struct PhoneWidgetPlanRow: View {
 
     var compactColumns = false
 
+    private var logoSize: CGFloat { showsPlatformName ? 14 : (compactColumns ? 16 : 18) }
+
     private var identity: some View {
         HStack(spacing: 4) {
-            ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: 14)
+            ProviderMarkView(providerKey: platform.providerKey, itemId: platform.id, size: logoSize)
             if showsPlatformName {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 11, weight: .semibold))
@@ -652,7 +654,7 @@ struct PhoneWidgetPlanRow: View {
             }
         } else {
             HStack(spacing: 7) {
-                identity.frame(width: showsPlatformName ? 90 : 16, alignment: .leading)
+                identity.frame(width: showsPlatformName ? 90 : logoSize, alignment: .leading)
                 meters.frame(maxWidth: .infinity)
                 detailsButton
             }
@@ -669,10 +671,15 @@ private struct PhoneWidgetMeter: View {
     private let cadenceWidth: CGFloat = 18
     private let valueWidth: CGFloat = 34
     @Environment(\.codeCapsWidgetMarkStyle) private var markStyle
+    @Environment(\.colorScheme) private var colorScheme
 
     private var fraction: Double? {
         guard !window.isMasked, let percent = window.remainingPercent, percent.isFinite else { return nil }
         return min(1, max(0, percent / 100))
+    }
+
+    private var captionInk: Color {
+        markStyle == .brand ? WidgetColors.meterCaption(colorScheme) : Color.primary.opacity(0.9)
     }
 
     private var isCurrent: Bool { window.isFresh(now: now) }
@@ -705,15 +712,15 @@ private struct PhoneWidgetMeter: View {
                     Text(window.displayPercent).monospacedDigit()
                 }
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                .foregroundStyle(isCurrent ? Color.primary : captionInk)
                 .lineLimit(1).minimumScaleFactor(0.72)
                 if isCurrent, let fraction {
                     MiniProgressBar(fraction: fraction,
                                     color: WidgetPresentation.quotaBarRemainingColor,
                                     elapsedFraction: window.elapsedFraction(now: now),
-                                    hasReading: true, height: usesLargerBar ? 5 : 4)
+                                    hasReading: true, height: usesLargerBar ? 6 : 5)
                 } else {
-                    Color.clear.frame(height: usesLargerBar ? 5 : 4)
+                    Color.clear.frame(height: usesLargerBar ? 6 : 5)
                 }
             } else {
                 HStack(spacing: 3) {
@@ -727,7 +734,7 @@ private struct PhoneWidgetMeter: View {
                             .overlay {
                                 Text(window.displayPercent)
                                     .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(captionInk)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         Color.clear.frame(width: valueWidth)
@@ -737,7 +744,7 @@ private struct PhoneWidgetMeter: View {
                                             color: WidgetPresentation.quotaBarRemainingColor,
                                             elapsedFraction: window.elapsedFraction(now: now),
                                             hasReading: true,
-                                            height: usesLargerBar ? 7 : 6)
+                                            height: usesLargerBar ? 8 : 7)
                                 .frame(minWidth: 7)
                         } else {
                             Color.clear.frame(minWidth: 7, maxWidth: .infinity)
@@ -754,8 +761,8 @@ private struct PhoneWidgetMeter: View {
                 .frame(height: 15)
             }
             Text(footer)
-                .font(.system(size: 8, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                .foregroundStyle(captionInk)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)

@@ -318,8 +318,13 @@ import AppIntents
  @MainActor static func renderPhoneWidgetNames() throws {
   let now = Date()
   let named = SelectQuotaIntent()
+  named.showsPlatformNames = true
   let compact = SelectQuotaIntent()
-  compact.showsPlatformNames = false
+  precondition(!compact.showsPlatformNames)
+  precondition(!CodeCapsWidgetEntry(date: now, platforms: []).showsPlatformNames)
+  precondition(ProviderMarkView.usesTemplate(for: "provider-openai", style: .brand))
+  precondition(ProviderMarkView.usesTemplate(for: "provider-zai", style: .brand))
+  precondition(!ProviderMarkView.usesTemplate(for: "provider-minimax", style: .brand))
   let windows = [
    WidgetWindowItem(id: "5h", label: "5h", cadence: "5h", remainingPercent: 90,
                     resetAt: now.addingTimeInterval(7200), observedAt: now),
@@ -345,14 +350,18 @@ import AppIntents
   for columns in [1, 2] {
    for mode in [WidgetQuotasPerProvider.oneQuota, .twoIfAvailable] {
     let entry = CodeCapsWidgetEntry(date: now, platforms: [platform])
-    let content = OverviewMediumView(entry: entry, columns: columns, quotasPerProvider: mode, usesPhoneRows: true)
-     .frame(width: 338, height: 158).background(.white).environment(\.colorScheme, .light)
-    guard let image = ImageRenderer(content: content).cgImage else { fatalError("iPhone quota layout did not render") }
-    try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
-     .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-quotas-\(columns)-\(mode.rawValue).png"))
+    for (appearance, scheme, background) in [
+     ("light", ColorScheme.light, Color.white), ("dark", ColorScheme.dark, Color(white: 0.18))
+    ] {
+     let content = OverviewMediumView(entry: entry, columns: columns, quotasPerProvider: mode, usesPhoneRows: true)
+      .frame(width: 338, height: 158).background(background).environment(\.colorScheme, scheme)
+     guard let image = ImageRenderer(content: content).cgImage else { fatalError("iPhone quota layout did not render") }
+     try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+      .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-quotas-\(columns)-\(mode.rawValue)-\(appearance).png"))
+    }
    }
   }
-  print("PASS: iPhone widget preserves names by default and renders logos-only layouts")
+  print("PASS: iPhone widget defaults to logos-only and preserves explicit names and quota choices")
  }
  @MainActor static func renderAutomaticWidgetHeader() throws {
   let date = Date(timeIntervalSince1970: 1_790_013_600)
@@ -366,10 +375,17 @@ import AppIntents
   update.headerStyle = .updatedTime
   let defaultEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed)
   let explicitEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed, configuration: update)
-  let automatic = OverviewMediumView.automaticHeader
+  let automatic = OverviewMediumView.automaticHeader(usesPhoneRows: false)
+  let phoneAutomatic = OverviewMediumView.automaticHeader(usesPhoneRows: true)
+  precondition(defaultEntry.headerCaption(default: phoneAutomatic, shown: 1) == nil)
   precondition(defaultEntry.headerCaption(default: automatic, shown: 1) == "1 Tracked Plan")
   let label = DateFormatter.localizedString(from: observed, dateStyle: .none, timeStyle: .short)
   precondition(explicitEntry.headerCaption(default: automatic, shown: 1) == "Updated \(label)")
+  precondition(explicitEntry.headerCaption(default: phoneAutomatic, shown: 1) == "Updated \(label)")
+  let noBrand = SelectQuotaIntent()
+  noBrand.showsLogo = false
+  let noHeader = CodeCapsWidgetEntry(date: date, platforms: [platform], configuration: noBrand)
+  precondition(!noHeader.showsLogo && noHeader.headerCaption(default: phoneAutomatic, shown: 1) == nil)
   precondition(label != DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short))
   let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
   for phone in [false, true] {
@@ -381,7 +397,7 @@ import AppIntents
      .write(to: URL(fileURLWithPath: "\(directory)/header-\(phone ? "iphone" : "mac")-\(kind).png"))
    }
   }
-  print("PASS: default medium headers show tracked count; only explicit choice shows labeled update time")
+  print("PASS: default iPhone headers omit tracking count; Mac and explicit update time are preserved")
  }
  @MainActor static func main() async throws {
   precondition(NSImage(named: NSImage.Name("provider-openai")) != nil, "provider marks must resolve in native fixtures")

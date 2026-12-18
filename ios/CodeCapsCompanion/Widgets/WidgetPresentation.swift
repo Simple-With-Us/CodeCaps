@@ -703,7 +703,7 @@ public enum WidgetPresentation {
     /// the percentage is;  only the pill tints at the warning threshold.  The
     /// widget used `statusColor` on the bar itself, so Claude's long window
     /// read yellow while the Mac row stayed green (CC-223).
-    public static let quotaBarRemainingColor = Color(red: 0.03, green: 0.45, blue: 0.44)
+    public static let quotaBarRemainingColor = Color(red: 0.0, green: 0.38, blue: 0.37)
 
     public static func providerColor(providerKey: String) -> Color {
         let low = providerKey.lowercased()

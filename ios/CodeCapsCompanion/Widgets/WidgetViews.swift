@@ -94,6 +94,20 @@ enum WidgetColors {
     }
 
     static let teal = Color(red: 0.15, green: 0.72, blue: 0.68)
+
+    static func meterRemaining(light: Color, scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.40, green: 0.89, blue: 0.84) : light
+    }
+
+    static func meterUsed(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 1.0, green: 0.52, blue: 0.52)
+                        : Color(red: 0.65, green: 0.12, blue: 0.20)
+    }
+
+    static func meterCaption(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.86, green: 0.90, blue: 0.93)
+                        : Color(red: 0.16, green: 0.21, blue: 0.26)
+    }
 }
 
 // MARK: - Provider Mark / Icon View
@@ -113,6 +127,10 @@ struct ProviderMarkView: View {
         self.size = size
     }
 
+    static func usesTemplate(for asset: String, style: WidgetMarkStyle) -> Bool {
+        style != .brand || asset == "provider-openai" || asset == "provider-zai"
+    }
+
     var body: some View {
         if let custom = customMarkImage() {
             custom
@@ -124,7 +142,7 @@ struct ProviderMarkView: View {
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
         } else if let asset = assetName(for: providerKey), let image = bundledImage(named: asset) {
             image
-                .renderingMode(markStyle != .brand || asset == "provider-zai" ? .template : .original)
+                .renderingMode(Self.usesTemplate(for: asset, style: markStyle) ? .template : .original)
                 .resizable()
                 .scaledToFit()
                 .foregroundStyle(.primary)
@@ -222,12 +240,12 @@ struct MiniProgressBar: View {
                     HStack(spacing: 0) {
                         if usedW > 0 {
                             Rectangle()
-                                .fill(markStyle == .brand ? Color(red: 0.86, green: 0.22, blue: 0.22) : Color.primary.opacity(0.30))
+                                .fill(markStyle == .brand ? WidgetColors.meterUsed(colorScheme) : Color.primary.opacity(0.38))
                                 .frame(width: usedW)
                         }
                         if remW > 0 {
                             Rectangle()
-                                .fill(markStyle == .brand ? color : Color.primary.opacity(0.76))
+                                .fill(markStyle == .brand ? WidgetColors.meterRemaining(light: color, scheme: colorScheme) : Color.primary.opacity(0.86))
                                 .frame(width: remW)
                         }
                     }
@@ -365,10 +383,11 @@ struct OverviewSmallView: View {
     /// the same as on the larger widgets.
     @ViewBuilder
     private func smallRow(_ platform: WidgetPlatformItem) -> some View {
+        let showsName = !prefersPhoneOverviewRows || entry.showsPlatformNames
         let bar = PlanBarRow(
             platform: platform,
             pick: pick,
-            markSize: 13,
+            markSize: showsName ? 13 : 15,
             titleFont: 11.5,
             captionFont: 8.5,
             percentFont: 11.5,
@@ -376,7 +395,7 @@ struct OverviewSmallView: View {
             usesMeterLayout: true,
             showsCountdown: false,
             showsCadenceToken: false,
-            showsPlatformName: !prefersPhoneOverviewRows || entry.showsPlatformNames
+            showsPlatformName: showsName
         )
         if entry.detailLevel == .compact {
             bar
@@ -426,7 +445,9 @@ struct OverviewSmallView: View {
 // MARK: - Overview Medium View
 
 struct OverviewMediumView: View {
-    static let automaticHeader: WidgetHeaderStyle = .trackedCount
+    static func automaticHeader(usesPhoneRows: Bool) -> WidgetHeaderStyle {
+        usesPhoneRows ? .none : .trackedCount
+    }
 
     let entry: CodeCapsWidgetEntry
     var pick: WidgetWindowPick = .mostUrgent
@@ -454,7 +475,7 @@ struct OverviewMediumView: View {
             .padding(14)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                OverviewHeader(entry: entry, automatic: Self.automaticHeader, shown: displayed.count, size: 15)
+                OverviewHeader(entry: entry, automatic: Self.automaticHeader(usesPhoneRows: usesPhoneRows), shown: displayed.count, size: 15)
 
                 PlanGrid(
                     platforms: displayed,
@@ -513,7 +534,7 @@ struct OverviewLargeView: View {
                 .padding(14)
         } else {
             VStack(alignment: .leading, spacing: 7) {
-                OverviewHeader(entry: entry, automatic: .trackedCount, shown: displayed.count, size: 16)
+                OverviewHeader(entry: entry, automatic: OverviewMediumView.automaticHeader(usesPhoneRows: usesPhoneRows), shown: displayed.count, size: 16)
 
                 PlanGrid(
                     platforms: displayed,

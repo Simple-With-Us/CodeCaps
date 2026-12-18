@@ -580,7 +580,7 @@ public struct CompanionContentView: View {
         Section {
             ForEach(model.items) { item in
                 HStack(spacing: 10) {
-                    CompanionProviderLogo(item: item, size: 24)
+                    CompanionProviderLogo(item: item, size: 24, insetArtwork: true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.companionDisplayTitle)
                             .font(.system(size: 14, weight: .medium))
@@ -660,7 +660,7 @@ public struct CompanionContentView: View {
                         ForEach(itemsWithDuplicates) { item in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) {
-                                    CompanionProviderLogo(item: item, size: 20)
+                                    CompanionProviderLogo(item: item, size: 20, insetArtwork: true)
                                     Text(item.title)
                                         .font(.system(size: 14, weight: .semibold))
                                     Spacer()
@@ -1065,7 +1065,7 @@ public struct CompanionQuotaRow: View {
     private var identity: some View {
         let capped = item.atCapWindow(scope: .allSources) != nil && extraAllowance == nil
         return HStack(spacing: 6) {
-            CompanionProviderLogo(item: item, size: 22, showsBackground: false)
+            CompanionProviderLogo(item: item, size: 22)
             if showsPlatformName {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.companionDisplayTitle)
@@ -1504,15 +1504,15 @@ public struct CompanionUsageBar: View {
 public struct CompanionProviderLogo: View {
     public let item: CompanionQuotaItem
     public var size: CGFloat = 36
-    public var showsBackground: Bool = true
-    private var markSize: CGFloat { showsBackground ? size * 0.62 : size }
+    private let insetArtwork: Bool
+    private var markSize: CGFloat { insetArtwork ? size * 0.62 : size }
 
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(item: CompanionQuotaItem, size: CGFloat = 36, showsBackground: Bool = true) {
+    public init(item: CompanionQuotaItem, size: CGFloat = 36, insetArtwork: Bool = false) {
         self.item = item
         self.size = size
-        self.showsBackground = showsBackground
+        self.insetArtwork = insetArtwork
     }
 
     private var customMarkURL: URL? {
@@ -1527,7 +1527,7 @@ public struct CompanionProviderLogo: View {
     /// Antigravity's supplied arch and Gemini's star keep their color here.
     private var isMonochrome: Bool {
         guard let name = resolvedLogoName else { return false }
-        return ["provider-openai", "provider-cursor", "provider-grok", "provider-grok-bot", "provider-copilot", "provider-xai"]
+        return ["provider-openai", "provider-cursor", "provider-grok", "provider-grok-bot", "provider-copilot", "provider-xai", "provider-zai"]
             .contains(name)
     }
 
@@ -1545,18 +1545,7 @@ public struct CompanionProviderLogo: View {
     }
 
     public var body: some View {
-        ZStack {
-            if showsBackground {
-            #if os(iOS)
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-            #else
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.secondary.opacity(0.1))
-            #endif
-
-            }
-
+        Group {
             if let customImage = loadCustomImage() {
                 if customMarkMode == "template" {
                     customImage
@@ -1592,9 +1581,6 @@ public struct CompanionProviderLogo: View {
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .frame(width: markSize, height: markSize)
-                        .background {
-                            if colorScheme == .dark { RoundedRectangle(cornerRadius: 4).fill(.white) }
-                        }
                 }
             } else {
                 Image(systemName: item.fallbackSymbolName)
