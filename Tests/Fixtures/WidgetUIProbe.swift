@@ -318,8 +318,13 @@ import AppIntents
  @MainActor static func renderPhoneWidgetNames() throws {
   let now = Date()
   let named = SelectQuotaIntent()
+  named.showsPlatformNames = true
   let compact = SelectQuotaIntent()
-  compact.showsPlatformNames = false
+  precondition(!compact.showsPlatformNames)
+  precondition(!CodeCapsWidgetEntry(date: now, platforms: []).showsPlatformNames)
+  precondition(ProviderMarkView.usesTemplate(for: "provider-openai", style: .brand))
+  precondition(ProviderMarkView.usesTemplate(for: "provider-zai", style: .brand))
+  precondition(!ProviderMarkView.usesTemplate(for: "provider-minimax", style: .brand))
   let windows = [
    WidgetWindowItem(id: "5h", label: "5h", cadence: "5h", remainingPercent: 90,
                     resetAt: now.addingTimeInterval(7200), observedAt: now),
@@ -352,7 +357,7 @@ import AppIntents
      .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-quotas-\(columns)-\(mode.rawValue).png"))
    }
   }
-  print("PASS: iPhone widget preserves names by default and renders logos-only layouts")
+  print("PASS: iPhone widget defaults to logos-only and preserves explicit names and quota choices")
  }
  @MainActor static func renderAutomaticWidgetHeader() throws {
   let date = Date(timeIntervalSince1970: 1_790_013_600)
@@ -366,7 +371,9 @@ import AppIntents
   update.headerStyle = .updatedTime
   let defaultEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed)
   let explicitEntry = CodeCapsWidgetEntry(date: date, platforms: [platform], lastUpdated: observed, configuration: update)
-  let automatic = OverviewMediumView.automaticHeader
+  let automatic = OverviewMediumView.automaticHeader(usesPhoneRows: false)
+  let phoneAutomatic = OverviewMediumView.automaticHeader(usesPhoneRows: true)
+  precondition(defaultEntry.headerCaption(default: phoneAutomatic, shown: 1) == nil)
   precondition(defaultEntry.headerCaption(default: automatic, shown: 1) == "1 Tracked Plan")
   let label = DateFormatter.localizedString(from: observed, dateStyle: .none, timeStyle: .short)
   precondition(explicitEntry.headerCaption(default: automatic, shown: 1) == "Updated \(label)")
@@ -381,7 +388,7 @@ import AppIntents
      .write(to: URL(fileURLWithPath: "\(directory)/header-\(phone ? "iphone" : "mac")-\(kind).png"))
    }
   }
-  print("PASS: default medium headers show tracked count; only explicit choice shows labeled update time")
+  print("PASS: default iPhone headers omit tracking count; Mac and explicit update time are preserved")
  }
  @MainActor static func main() async throws {
   precondition(NSImage(named: NSImage.Name("provider-openai")) != nil, "provider marks must resolve in native fixtures")
