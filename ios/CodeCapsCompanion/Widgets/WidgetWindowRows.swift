@@ -678,6 +678,10 @@ private struct PhoneWidgetMeter: View {
         return min(1, max(0, percent / 100))
     }
 
+    private var captionInk: Color {
+        markStyle == .brand ? WidgetColors.meterCaption(colorScheme) : Color.primary.opacity(0.9)
+    }
+
     private var isCurrent: Bool { window.isFresh(now: now) }
     private var caption: String { window.isExtraAllowance ? "+" : window.cadenceToken }
     private var footer: String {
@@ -708,7 +712,7 @@ private struct PhoneWidgetMeter: View {
                     Text(window.displayPercent).monospacedDigit()
                 }
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(isCurrent ? Color.primary : WidgetColors.meterCaption(colorScheme))
+                .foregroundStyle(isCurrent ? Color.primary : captionInk)
                 .lineLimit(1).minimumScaleFactor(0.72)
                 if isCurrent, let fraction {
                     MiniProgressBar(fraction: fraction,
@@ -730,7 +734,7 @@ private struct PhoneWidgetMeter: View {
                             .overlay {
                                 Text(window.displayPercent)
                                     .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(WidgetColors.meterCaption(colorScheme))
+                                    .foregroundStyle(captionInk)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         Color.clear.frame(width: valueWidth)
@@ -758,7 +762,7 @@ private struct PhoneWidgetMeter: View {
             }
             Text(footer)
                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                .foregroundStyle(WidgetColors.meterCaption(colorScheme))
+                .foregroundStyle(captionInk)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
