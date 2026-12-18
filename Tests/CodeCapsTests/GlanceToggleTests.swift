@@ -618,4 +618,30 @@ final class GlanceToggleTests: XCTestCase {
         }
     }
 
+    func testHistoryPlanChangeSelectionRejectsForeignLegacyAndNearbyEvents() {
+        func record(_ id: String, _ provider: String, _ window: String?, _ secondsAgo: Double) -> ResetAlertRecord {
+            ResetAlertRecord(id: id, timestamp: now.addingTimeInterval(-secondsAgo), providerKey: provider,
+                             providerTitle: provider, windowId: window, windowLabel: window ?? "Unknown",
+                             remainingPercent: 80, isVendorReset: false, title: id, body: "",
+                             isPlanChange: true)
+        }
+        let foreign = record("foreign", "codex", "week", 30)
+        let legacy = record("legacy", "minimax", nil, 30)
+        let short = record("short", "minimax", "short", 60)
+        let week = record("weekly", "minimax", "week", 30)
+        let nonLocal = record("not-local", "minimax", "other", 30)
+        let range = now.addingTimeInterval(-300)...now
+        let scope: (String?) -> [ResetAlertRecord] = { focus in
+            HistoryResetAlertSelection.scoped([foreign, legacy, short, nonLocal, week], providerKey: "minimax",
+                windowIDs: ["short", "week", "other"], localIDs: ["short", "week"],
+                focusedWindowID: focus, range: range)
+        }
+        XCTAssertEqual(scope("week").map(\.id), ["weekly"])
+        XCTAssertEqual(scope(nil).map(\.id), ["legacy", "short", "weekly"])
+        XCTAssertEqual(HistoryResetAlertSelection.planChange(in: scope("week"), at: week.timestamp)?.id, "weekly")
+        XCTAssertNil(HistoryResetAlertSelection.planChange(in: scope("week"), at: short.timestamp))
+        XCTAssertEqual(HistoryResetAlertSelection.planChange(in: [short, week], at: week.timestamp)?.id, "weekly")
+        XCTAssertNil(HistoryResetAlertSelection.planChange(in: scope(nil), at: week.timestamp))
+    }
+
 }

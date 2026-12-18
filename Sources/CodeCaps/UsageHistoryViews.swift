@@ -55,6 +55,32 @@ private enum HistorySpan: String, CaseIterable, Identifiable {
     var interval: TimeInterval { self == .day ? 86_400 : 7 * 86_400 }
 }
 
+/// Keep a legacy provider-only record out of a focused quota window. A timestamp
+/// selects an exact saved event only; it does not identify an adjacent event.
+enum HistoryResetAlertSelection {
+    static func scoped(_ records: [ResetAlertRecord], providerKey: String, windowIDs: Set<String>,
+                       localIDs: Set<String>, focusedWindowID: String?,
+                       range: ClosedRange<Date>) -> [ResetAlertRecord] {
+        let canonical = quotaProviderKey(providerKey, providerKey: providerKey)
+        return records.filter { record in
+            guard range.contains(record.timestamp),
+                  record.providerKey == providerKey
+                    || quotaProviderKey(record.providerKey, providerKey: record.providerKey) == canonical
+            else { return false }
+            if let id = record.windowId {
+                return localIDs.contains(id) && windowIDs.contains(id)
+                    && (focusedWindowID == nil || id == focusedWindowID)
+            }
+            return focusedWindowID == nil && !localIDs.isEmpty
+        }
+    }
+
+    static func planChange(in records: [ResetAlertRecord], at timestamp: Date) -> ResetAlertRecord? {
+        let matches = records.filter { $0.isPlanChange && $0.timestamp == timestamp }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
 private struct HistoryPoint: Identifiable {
     let id: String
     let series: String
@@ -162,17 +188,11 @@ struct UsageHistoryView: View {
         }
     }
     private var resetAlerts: [ResetAlertRecord] {
-        let rowCanonical = quotaProviderKey(row.providerKey, providerKey: row.providerKey)
-        let localIDs = model.localHistoryWindowIDs(for: row)
-        return model.resetAlertHistory.filter { alert in
-            guard alert.windowId.map({ localIDs.contains($0) }) ?? !localIDs.isEmpty else { return false }
-            let alertCanonical = quotaProviderKey(alert.providerKey, providerKey: alert.providerKey)
-            let matchesProvider = alert.providerKey == row.providerKey || alertCanonical == rowCanonical
-            let matchesWindow = alert.windowId.map { windowIds.contains($0) } ?? true
-            let matchesFocus = focusedWindowId == nil || alert.windowId == nil || alert.windowId == focusedWindowId
-            return matchesProvider && matchesWindow && matchesFocus
-                && alert.timestamp >= start && alert.timestamp <= now
-        }
+        HistoryResetAlertSelection.scoped(
+            model.resetAlertHistory, providerKey: row.providerKey, windowIDs: windowIds,
+            localIDs: model.localHistoryWindowIDs(for: row), focusedWindowID: focusedWindowId,
+            range: start...now
+        )
     }
 
     private struct HistoryAlertItem: Identifiable {
@@ -222,7 +242,9 @@ struct UsageHistoryView: View {
         // reach is shown under its own name, so the owner can see the
         // difference between a refill and a change of plan.
         let planChangePointItems: [HistoryAlertItem] = points.filter(\.isPlanChange).compactMap { point in
-            if resetItems.contains(where: { abs($0.timestamp.timeIntervalSince(point.observedAt)) < 300 }) {
+            if resetItems.contains(where: {
+                $0.windowId == point.windowId && abs($0.timestamp.timeIntervalSince(point.observedAt)) < 300
+            }) {
                 return nil
             }
             return HistoryAlertItem(
@@ -276,7 +298,7 @@ struct UsageHistoryView: View {
     }
     private var selectedResetAlert: ResetAlertRecord? {
         guard let selected = state.selectedTimestamp else { return nil }
-        return resetAlerts.first { $0.isPlanChange && abs($0.timestamp.timeIntervalSince(selected)) < 120 }
+        return HistoryResetAlertSelection.planChange(in: resetAlerts, at: selected)
     }
     private func selectedVendorResetPoint(points: [HistoryPoint]) -> HistoryPoint? {
         guard let selected = state.selectedTimestamp else { return nil }
