@@ -350,11 +350,15 @@ import AppIntents
   for columns in [1, 2] {
    for mode in [WidgetQuotasPerProvider.oneQuota, .twoIfAvailable] {
     let entry = CodeCapsWidgetEntry(date: now, platforms: [platform])
-    let content = OverviewMediumView(entry: entry, columns: columns, quotasPerProvider: mode, usesPhoneRows: true)
-     .frame(width: 338, height: 158).background(.white).environment(\.colorScheme, .light)
-    guard let image = ImageRenderer(content: content).cgImage else { fatalError("iPhone quota layout did not render") }
-    try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
-     .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-quotas-\(columns)-\(mode.rawValue).png"))
+    for (appearance, scheme, background) in [
+     ("light", ColorScheme.light, Color.white), ("dark", ColorScheme.dark, Color(white: 0.18))
+    ] {
+     let content = OverviewMediumView(entry: entry, columns: columns, quotasPerProvider: mode, usesPhoneRows: true)
+      .frame(width: 338, height: 158).background(background).environment(\.colorScheme, scheme)
+     guard let image = ImageRenderer(content: content).cgImage else { fatalError("iPhone quota layout did not render") }
+     try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+      .write(to: URL(fileURLWithPath: "\(directory)/widget-phone-quotas-\(columns)-\(mode.rawValue)-\(appearance).png"))
+    }
    }
   }
   print("PASS: iPhone widget defaults to logos-only and preserves explicit names and quota choices")
