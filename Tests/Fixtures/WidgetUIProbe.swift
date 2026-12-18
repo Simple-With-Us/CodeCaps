@@ -381,6 +381,11 @@ import AppIntents
   precondition(defaultEntry.headerCaption(default: automatic, shown: 1) == "1 Tracked Plan")
   let label = DateFormatter.localizedString(from: observed, dateStyle: .none, timeStyle: .short)
   precondition(explicitEntry.headerCaption(default: automatic, shown: 1) == "Updated \(label)")
+  precondition(explicitEntry.headerCaption(default: phoneAutomatic, shown: 1) == "Updated \(label)")
+  let noBrand = SelectQuotaIntent()
+  noBrand.showsLogo = false
+  let noHeader = CodeCapsWidgetEntry(date: date, platforms: [platform], configuration: noBrand)
+  precondition(!noHeader.showsLogo && noHeader.headerCaption(default: phoneAutomatic, shown: 1) == nil)
   precondition(label != DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short))
   let directory = ProcessInfo.processInfo.environment["CODECAPS_WIDGET_RENDER_DIR"] ?? NSTemporaryDirectory()
   for phone in [false, true] {
