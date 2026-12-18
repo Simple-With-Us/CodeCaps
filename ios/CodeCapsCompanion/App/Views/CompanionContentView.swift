@@ -580,7 +580,7 @@ public struct CompanionContentView: View {
         Section {
             ForEach(model.items) { item in
                 HStack(spacing: 10) {
-                    CompanionProviderLogo(item: item, size: 24)
+                    CompanionProviderLogo(item: item, size: 24, insetArtwork: true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.companionDisplayTitle)
                             .font(.system(size: 14, weight: .medium))
@@ -660,7 +660,7 @@ public struct CompanionContentView: View {
                         ForEach(itemsWithDuplicates) { item in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) {
-                                    CompanionProviderLogo(item: item, size: 20)
+                                    CompanionProviderLogo(item: item, size: 20, insetArtwork: true)
                                     Text(item.title)
                                         .font(.system(size: 14, weight: .semibold))
                                     Spacer()
@@ -1504,12 +1504,15 @@ public struct CompanionUsageBar: View {
 public struct CompanionProviderLogo: View {
     public let item: CompanionQuotaItem
     public var size: CGFloat = 36
+    private let insetArtwork: Bool
+    private var markSize: CGFloat { insetArtwork ? size * 0.62 : size }
 
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(item: CompanionQuotaItem, size: CGFloat = 36) {
+    public init(item: CompanionQuotaItem, size: CGFloat = 36, insetArtwork: Bool = false) {
         self.item = item
         self.size = size
+        self.insetArtwork = insetArtwork
     }
 
     private var customMarkURL: URL? {
@@ -1550,20 +1553,20 @@ public struct CompanionProviderLogo: View {
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .foregroundStyle(.primary)
-                        .frame(width: size, height: size)
+                        .frame(width: markSize, height: markSize)
                 } else {
                     customImage
                         .renderingMode(.original)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: size, height: size)
+                        .frame(width: markSize, height: markSize)
                 }
             } else if item.providerKey == "alibaba-token-plan" {
                 CompanionAlibabaMark()
                     .fill(colorScheme == .dark ? Color(red: 1, green: 0.53, blue: 0.22)
                                                : Color(red: 1, green: 0.39, blue: 0))
                     .aspectRatio(447.0 / 279.0, contentMode: .fit)
-                    .frame(width: size, height: size)
+                    .frame(width: markSize, height: markSize)
             } else if let logoName = resolvedLogoName {
                 if isMonochrome {
                     Image(logoName)
@@ -1571,13 +1574,13 @@ public struct CompanionProviderLogo: View {
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .foregroundStyle(.primary)
-                        .frame(width: size, height: size)
+                        .frame(width: markSize, height: markSize)
                 } else {
                     Image(logoName)
                         .renderingMode(.original)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: size, height: size)
+                        .frame(width: markSize, height: markSize)
                 }
             } else {
                 Image(systemName: item.fallbackSymbolName)
