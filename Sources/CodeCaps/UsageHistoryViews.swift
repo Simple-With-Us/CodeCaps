@@ -2,6 +2,51 @@ import Charts
 import QuotaCore
 import SwiftUI
 
+extension HistoryResetClassifier {
+    /// Display-only classification for the history panels. Alarm scheduling
+    /// keeps its own rules. A known previous deadline is required to present
+    /// a refill as early; the readings cannot establish who triggered it.
+    enum DisplayEvent: Equatable, Sendable {
+        case earlyReset, nominalRefresh, likelyPlanChange
+    }
+
+    static func displayEvent(previous: AnomalyDetector.Sample?,
+                                    current: AnomalyDetector.Sample) -> DisplayEvent? {
+        guard let previous,
+              previous.providerKey == current.providerKey,
+              previous.windowId == current.windowId,
+              previous.accountKey == current.accountKey,
+              previous.observedAt < current.observedAt,
+              let before = previous.remainingPercent,
+              let after = current.remainingPercent,
+              (0...100).contains(before), (0...100).contains(after) else { return nil }
+
+        let expected = previous.resetAt.flatMap { $0 > previous.observedAt ? $0 : nil }
+        let early = expected.map {
+            current.observedAt < $0.addingTimeInterval(-ResetAlarmPolicy.resetDriftTolerance)
+        } ?? false
+        let result = classify(
+            observedAt: current.observedAt, remainingPercent: after,
+            resetAt: current.resetAt, periodStart: early ? nil : current.periodStart,
+            previousObservedAt: previous.observedAt, previousRemainingPercent: before,
+            previousResetAt: expected, previousPeriodStart: early ? nil : previous.periodStart
+        )
+        if early {
+            // Providers can change the period anchor as part of the reset.
+            // This is early if it replenished quota before the old deadline.
+            let startedEarly = current.periodStart.map {
+                $0 > previous.observedAt && $0 <= current.observedAt && $0 != previous.periodStart
+            } ?? false
+            if result.isVendorReset ||
+                (startedEarly && after >= ResetAlarmPolicy.vendorRestoreLevel && after >= before + 5) {
+                return .earlyReset
+            }
+            return result.isPlanChange ? .likelyPlanChange : nil
+        }
+        return result.isScheduledReset ? .nominalRefresh : nil
+    }
+}
+
 private enum HistorySpan: String, CaseIterable, Identifiable {
     case day = "24h"
     case week = "7d"
@@ -10,9 +55,36 @@ private enum HistorySpan: String, CaseIterable, Identifiable {
     var interval: TimeInterval { self == .day ? 86_400 : 7 * 86_400 }
 }
 
+/// Keep a legacy provider-only record out of a focused quota window. A timestamp
+/// selects an exact saved event only; it does not identify an adjacent event.
+enum HistoryResetAlertSelection {
+    static func scoped(_ records: [ResetAlertRecord], providerKey: String, windowIDs: Set<String>,
+                       localIDs: Set<String>, focusedWindowID: String?,
+                       range: ClosedRange<Date>) -> [ResetAlertRecord] {
+        let canonical = quotaProviderKey(providerKey, providerKey: providerKey)
+        return records.filter { record in
+            guard range.contains(record.timestamp),
+                  record.providerKey == providerKey
+                    || quotaProviderKey(record.providerKey, providerKey: record.providerKey) == canonical
+            else { return false }
+            if let id = record.windowId {
+                return localIDs.contains(id) && windowIDs.contains(id)
+                    && (focusedWindowID == nil || id == focusedWindowID)
+            }
+            return focusedWindowID == nil && !localIDs.isEmpty
+        }
+    }
+
+    static func planChange(in records: [ResetAlertRecord], at timestamp: Date) -> ResetAlertRecord? {
+        let matches = records.filter { $0.isPlanChange && $0.timestamp == timestamp }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
 private struct HistoryPoint: Identifiable {
     let id: String
     let series: String
+    let windowId: String
     let windowLabel: String
     let observedAt: Date
     let remainingPercent: Double
@@ -31,6 +103,7 @@ struct UsageHistoryView: View {
     let row: DisplaySection
     @State private var span: HistorySpan = .week
     @State private var samples: [AnomalyDetector.Sample] = []
+    @State private var showNominalRefreshes = false
 
     init(model: MonitorModel, state: ConsoleState, row: DisplaySection) {
         self.model = model
@@ -55,8 +128,12 @@ struct UsageHistoryView: View {
         return row.driving
     }
     private var relevantSamples: [AnomalyDetector.Sample] {
-        return samples.filter { $0.providerKey == row.providerKey && windowIds.contains($0.windowId)
-            && $0.observedAt >= start && $0.observedAt <= now
+        historySamplesInScope.filter { $0.observedAt >= start && $0.observedAt <= now }
+    }
+    private var historySamplesInScope: [AnomalyDetector.Sample] {
+        let providers = Dictionary(primaryWindows.map { ($0.window.id, $0.window.canonicalProviderKey) },
+                                   uniquingKeysWith: { first, _ in first })
+        return samples.filter { providers[$0.windowId] == $0.providerKey
             && (focusedWindowId == nil || $0.windowId == focusedWindowId) }
     }
     private var points: [HistoryPoint] {
@@ -70,7 +147,7 @@ struct UsageHistoryView: View {
         }
         let windowsByID = Dictionary(primaryWindows.map { ($0.window.id, $0.window) },
                                      uniquingKeysWith: { first, _ in first })
-        let byWindow = Dictionary(grouping: relevantSamples, by: \.windowId)
+        let byWindow = Dictionary(grouping: historySamplesInScope, by: \.windowId)
         return byWindow.keys.sorted().flatMap { windowId in
             let window = windowsByID[windowId]
             let maxGap = ResetAlarmCadence.chartGapLimit(token: window?.window, label: window?.label ?? "",
@@ -81,26 +158,18 @@ struct UsageHistoryView: View {
                 let sorted = segment.sorted { $0.observedAt < $1.observedAt }
                 let earlier = segmentIndex == 0 ? nil : segments[segmentIndex - 1].last
                 return sorted.enumerated().compactMap { index, sample -> HistoryPoint? in
-                    guard let percent = sample.remainingPercent else { return nil }
+                    guard sample.observedAt >= start, let percent = sample.remainingPercent else { return nil }
                     let prevSample = index > 0 ? sorted[index - 1] : earlier
-                    let classification = HistoryResetClassifier.classify(
-                        observedAt: sample.observedAt,
-                        remainingPercent: percent,
-                        resetAt: sample.resetAt,
-                        periodStart: sample.periodStart,
-                        previousObservedAt: prevSample?.observedAt,
-                        previousRemainingPercent: prevSample?.remainingPercent,
-                        previousResetAt: prevSample?.resetAt,
-                        previousPeriodStart: prevSample?.periodStart
-                    )
+                    let event = HistoryResetClassifier.displayEvent(previous: prevSample, current: sample)
                     return HistoryPoint(id: "\(windowId):\(segmentIndex):\(index)",
                                         series: "\(windowId):\(segmentIndex)",
+                                        windowId: windowId,
                                         windowLabel: labels[windowId] ?? "Quota window",
                                         observedAt: sample.observedAt,
                                         remainingPercent: percent,
-                                        reset: classification.isScheduledReset,
-                                        isVendorReset: classification.isVendorReset,
-                                        isPlanChange: classification.isPlanChange)
+                                        reset: event == .nominalRefresh,
+                                        isVendorReset: event == .earlyReset,
+                                        isPlanChange: event == .likelyPlanChange)
                 }
             }
         }
@@ -119,17 +188,11 @@ struct UsageHistoryView: View {
         }
     }
     private var resetAlerts: [ResetAlertRecord] {
-        let rowCanonical = quotaProviderKey(row.providerKey, providerKey: row.providerKey)
-        let localIDs = model.localHistoryWindowIDs(for: row)
-        return model.resetAlertHistory.filter { alert in
-            guard alert.windowId.map({ localIDs.contains($0) }) ?? !localIDs.isEmpty else { return false }
-            let alertCanonical = quotaProviderKey(alert.providerKey, providerKey: alert.providerKey)
-            let matchesProvider = alert.providerKey == row.providerKey || alertCanonical == rowCanonical
-            let matchesWindow = alert.windowId.map { windowIds.contains($0) } ?? true
-            let matchesFocus = focusedWindowId == nil || alert.windowId == nil || alert.windowId == focusedWindowId
-            return matchesProvider && matchesWindow && matchesFocus
-                && alert.timestamp >= start && alert.timestamp <= now
-        }
+        HistoryResetAlertSelection.scoped(
+            model.resetAlertHistory, providerKey: row.providerKey, windowIDs: windowIds,
+            localIDs: model.localHistoryWindowIDs(for: row), focusedWindowID: focusedWindowId,
+            range: start...now
+        )
     }
 
     private struct HistoryAlertItem: Identifiable {
@@ -156,8 +219,8 @@ struct UsageHistoryView: View {
                 kind: .runaway(alert)
             )
         }
-        let resetItems: [HistoryAlertItem] = resetAlerts.map { alert in
-            let badge = alert.isPlanChange ? "Plan Change" : (alert.isVendorReset ? "Vendor Reset" : "Reset")
+        let resetItems: [HistoryAlertItem] = resetAlerts.filter(\.isPlanChange).map { alert in
+            let badge = "Plan Change"
             return HistoryAlertItem(
                 id: "reset:\(alert.id)",
                 timestamp: alert.timestamp,
@@ -167,15 +230,11 @@ struct UsageHistoryView: View {
             )
         }
         let vendorPointItems: [HistoryAlertItem] = points.filter(\.isVendorReset).compactMap { point in
-            if resetItems.contains(where: { abs($0.timestamp.timeIntervalSince(point.observedAt)) < 300 }) {
-                return nil
-            }
-            let windowId = point.series.components(separatedBy: ":").first
             return HistoryAlertItem(
                 id: "vendorPoint:\(point.id)",
                 timestamp: point.observedAt,
-                windowId: windowId,
-                label: "\(point.windowLabel) · \(point.observedAt.formatted(date: .abbreviated, time: .shortened)) · Vendor Reset (\(Int(point.remainingPercent.rounded()))%)",
+                windowId: point.windowId,
+                label: "\(point.windowLabel) · \(point.observedAt.formatted(date: .abbreviated, time: .shortened)) · Early Reset (\(Int(point.remainingPercent.rounded()))%)",
                 kind: .vendorPoint(point)
             )
         }
@@ -183,14 +242,15 @@ struct UsageHistoryView: View {
         // reach is shown under its own name, so the owner can see the
         // difference between a refill and a change of plan.
         let planChangePointItems: [HistoryAlertItem] = points.filter(\.isPlanChange).compactMap { point in
-            if resetItems.contains(where: { abs($0.timestamp.timeIntervalSince(point.observedAt)) < 300 }) {
+            if resetItems.contains(where: {
+                $0.windowId == point.windowId && abs($0.timestamp.timeIntervalSince(point.observedAt)) < 300
+            }) {
                 return nil
             }
-            let windowId = point.series.components(separatedBy: ":").first
             return HistoryAlertItem(
                 id: "planChangePoint:\(point.id)",
                 timestamp: point.observedAt,
-                windowId: windowId,
+                windowId: point.windowId,
                 label: "\(point.windowLabel) · \(point.observedAt.formatted(date: .abbreviated, time: .shortened)) · Plan Change (\(Int(point.remainingPercent.rounded()))%)",
                 kind: .planChangePoint(point)
             )
@@ -198,6 +258,29 @@ struct UsageHistoryView: View {
         var combined = runawayItems + resetItems + vendorPointItems + planChangePointItems
         combined.sort { $0.timestamp > $1.timestamp }
         return combined
+    }
+
+    private struct NominalRefresh: Identifiable {
+        let id: String
+        let timestamp: Date
+        let windowId: String?
+        let label: String
+    }
+
+    private func nominalRefreshes(points: [HistoryPoint]) -> [NominalRefresh] {
+        let observed = points.filter(\.reset).map { point in
+            NominalRefresh(id: "nominal:\(point.id)", timestamp: point.observedAt,
+                           windowId: point.windowId, label: point.windowLabel)
+        }
+        let logged: [NominalRefresh] = resetAlerts.compactMap { record in
+            guard !record.isVendorReset, !record.isPlanChange,
+                  !observed.contains(where: {
+                      $0.windowId == record.windowId && abs($0.timestamp.timeIntervalSince(record.timestamp)) < 300
+                  }) else { return nil }
+            return NominalRefresh(id: "nominal-log:\(record.id)", timestamp: record.timestamp,
+                                  windowId: record.windowId, label: record.windowLabel)
+        }
+        return (observed + logged).sorted { $0.timestamp > $1.timestamp }
     }
 
     private var selectedAlert: RunawayAlertRecord? {
@@ -215,16 +298,7 @@ struct UsageHistoryView: View {
     }
     private var selectedResetAlert: ResetAlertRecord? {
         guard let selected = state.selectedTimestamp else { return nil }
-        let rowCanonical = quotaProviderKey(row.providerKey, providerKey: row.providerKey)
-        let localIDs = model.localHistoryWindowIDs(for: row)
-        return model.resetAlertHistory.first { alert in
-            guard alert.windowId.map({ localIDs.contains($0) }) ?? !localIDs.isEmpty else { return false }
-            let alertCanonical = quotaProviderKey(alert.providerKey, providerKey: alert.providerKey)
-            let matchesProvider = alert.providerKey == row.providerKey || alertCanonical == rowCanonical
-            return matchesProvider
-                && (focusedWindowId == nil || alert.windowId == nil || alert.windowId == focusedWindowId)
-                && abs(alert.timestamp.timeIntervalSince(selected)) < 120
-        }
+        return HistoryResetAlertSelection.planChange(in: resetAlerts, at: selected)
     }
     private func selectedVendorResetPoint(points: [HistoryPoint]) -> HistoryPoint? {
         guard let selected = state.selectedTimestamp else { return nil }
@@ -248,6 +322,7 @@ struct UsageHistoryView: View {
         // instead of once per consumer.
         let points = self.points
         let recentAlerts = allRecentAlerts(points: points)
+        let nominal = nominalRefreshes(points: points)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -319,7 +394,7 @@ struct UsageHistoryView: View {
                                 .symbol(.square)
                                 .symbolSize(45)
                                 .foregroundStyle(Color.green)
-                                .accessibilityLabel("\(point.windowLabel) vendor reset to \(Int(point.remainingPercent.rounded())) percent at \(point.observedAt.formatted())")
+                                .accessibilityLabel("\(point.windowLabel) early reset to \(Int(point.remainingPercent.rounded())) percent at \(point.observedAt.formatted())")
                         } else if point.isPlanChange {
                             PointMark(x: .value("Time", point.observedAt),
                                       y: .value("Remaining", point.remainingPercent))
@@ -330,12 +405,10 @@ struct UsageHistoryView: View {
                         } else {
                             PointMark(x: .value("Time", point.observedAt),
                                       y: .value("Remaining", point.remainingPercent))
-                                .symbol(point.reset ? .diamond : .circle)
-                                .symbolSize(point.reset ? 40 : 10)
+                                .symbol(.circle)
+                                .symbolSize(10)
                                 .foregroundStyle(by: .value("Window", point.windowLabel))
-                                .accessibilityLabel(point.reset
-                                    ? "\(point.windowLabel) reset at \(point.observedAt.formatted())"
-                                    : "\(point.windowLabel), \(Int(point.remainingPercent.rounded())) percent at \(point.observedAt.formatted())")
+                                .accessibilityLabel("\(point.windowLabel), \(Int(point.remainingPercent.rounded())) percent at \(point.observedAt.formatted())")
                         }
                     }
                     ForEach(alerts) { alert in
@@ -366,7 +439,7 @@ struct UsageHistoryView: View {
                 }
                 Text("Each line is one quota window." + sentenceGap
                     + "Gaps separate unobserved time, account changes, and new quota periods." + sentenceGap
-                    + "Diamonds mark scheduled resets; green squares mark mid-cycle vendor resets; amber squares mark likely plan changes; amber dashed lines mark runaway alerts.")
+                    + "Green squares mark early resets; amber squares mark likely plan changes; amber dashed lines mark runaway alerts.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Text("Burn stats are based on % of quota over time, unless absolute token data is available for the platform — in which case the detector prefers the absolute figures.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -401,49 +474,22 @@ struct UsageHistoryView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
                 } else if let resetAlert = selectedResetAlert {
-                    // A plan change gets its own name and its own colour, so
-                    // the owner can tell a refill from a change of plan at a
-                    // glance.  Owner ruling 2026-10-20.
-                    let accent: Color = resetAlert.isPlanChange ? Theme.warning : (resetAlert.isVendorReset ? Color.green : Theme.accent)
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(resetAlert.isPlanChange
-                                ? "Likely Plan Change · \(resetAlert.timestamp.formatted(date: .abbreviated, time: .shortened))"
-                                : (resetAlert.isVendorReset
-                                    ? "Vendor Reset · \(resetAlert.timestamp.formatted(date: .abbreviated, time: .shortened))"
-                                    : "Quota Reset · \(resetAlert.timestamp.formatted(date: .abbreviated, time: .shortened))"))
-                                .font(.system(size: 12, weight: .semibold))
-                            if resetAlert.isVendorReset {
-                                Text("Mid-cycle restore")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(Color.green.opacity(0.2), in: Capsule())
-                                    .foregroundStyle(Color.green)
-                            } else if resetAlert.isPlanChange {
-                                Text("Likely plan change")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(Theme.warning.opacity(0.2), in: Capsule())
-                                    .foregroundStyle(Theme.warning)
-                            }
-                        }
+                        Text("Likely Plan Change · \(resetAlert.timestamp.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.system(size: 12, weight: .semibold))
                         Text(resetAlert.title).font(.system(size: 11, weight: .medium))
                         Text(resetAlert.body).font(.system(size: 11)).foregroundStyle(.secondary)
-                        Text(resetAlert.isPlanChange
-                            ? "\(resetAlert.planChangeWindowLabel ?? resetAlert.windowLabel) quota rose to \(resetAlert.planChangeRemainingPercent ?? resetAlert.remainingPercent)% remaining."
-                            : "\(resetAlert.windowLabel) restored to \(resetAlert.remainingPercent)% quota remaining.")
+                        Text("\(resetAlert.planChangeWindowLabel ?? resetAlert.windowLabel) quota rose to \(resetAlert.planChangeRemainingPercent ?? resetAlert.remainingPercent)% remaining.")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(accent.opacity(0.3), lineWidth: 1))
+                    .background(Theme.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
                 } else if let point = selectedVendorResetPoint(points: points) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text("Vendor Reset · \(point.observedAt.formatted(date: .abbreviated, time: .shortened))")
+                            Text("Early Reset · \(point.observedAt.formatted(date: .abbreviated, time: .shortened))")
                                 .font(.system(size: 12, weight: .semibold))
                             Text("Mid-cycle restore")
                                 .font(.system(size: 9, weight: .bold))
@@ -482,7 +528,7 @@ struct UsageHistoryView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
-                } else {
+                } else if !nominal.contains(where: { abs($0.timestamp.timeIntervalSince(selected)) < 120 }) {
                     Text("Selected alert: \(selected.formatted(date: .abbreviated, time: .shortened)).  Its saved detail is unavailable.")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
@@ -490,6 +536,15 @@ struct UsageHistoryView: View {
                     Text("This alert is older than the available 7-day history range.")
                         .font(.system(size: 11)).foregroundStyle(Theme.warning)
                 }
+            }
+            if !nominal.isEmpty {
+                DisclosureGroup("Nominal Quota Refreshes", isExpanded: $showNominalRefreshes) {
+                    ForEach(nominal) { item in
+                        LabeledContent(item.label, value: item.timestamp.formatted(date: .abbreviated, time: .shortened))
+                            .font(.system(size: 11))
+                    }
+                }
+                .font(.system(size: 11, weight: .semibold))
             }
             if !recentAlerts.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {

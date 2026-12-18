@@ -231,12 +231,13 @@ struct GlancePopover: View {
                          markStyle: model.glanceMarkStyle(for: row.id),
                          showsAlarmToggle: !model.alarmsAll,
                          isAlarmEnabled: model.isProviderAlarmSelected(row.id),
-                         allowsExpansion: glanceRowAllowsExpansion(row, origin: origin),
+                         showsExtraMeters: glanceRowShowsExtraMeters(row, origin: origin),
                          isExpanded: expandedIds.contains(key),
                          hasAnomaly: hasAnomaly,
                          pacingHighlights: model.pacingColorHighlights,
                          isAtRisk: model.platformIsAtRisk(row.providerKey),
                          customInfo: model.platformCustomInfo[row.providerKey],
+                         historyModel: model,
                          onTap: { toggleExpanded(key) },
                          onToggleAlarm: { model.toggleAlarm(for: row.id) })
     }
@@ -2178,10 +2179,8 @@ private func glanceWindowLength(_ snapshot: QuotaWindowSnapshot, now: Date) -> T
     return .greatestFiniteMagnitude
 }
 
-/// Whether a row may open inline.  A MiniMax row pulled from the fleet never
-/// does: the fleet copy of its per-model windows is what used to list
-/// "general" and "video" windows as a wall of text (owner delta, 2026-09-30).
-func glanceRowAllowsExpansion(_ row: DisplaySection, origin: QuotaOrigin) -> Bool {
+/// Fleet MiniMax opens for history, but still suppresses duplicate quota details.
+func glanceRowShowsExtraMeters(_ row: DisplaySection, origin: QuotaOrigin) -> Bool {
     !(origin == .fleet && row.providerKey == "minimax")
 }
 
@@ -2226,8 +2225,7 @@ struct GlanceRow: View {
     var showsAlarmToggle: Bool = false
     /// This provider's own pick: a solid bell when on, a faint outline when off.
     var isAlarmEnabled: Bool = false
-    /// Whether this row may open at all.  See `glanceRowAllowsExpansion`.
-    var allowsExpansion: Bool = true
+    var showsExtraMeters: Bool = true
     /// Whether the inline expansion is shown below this row.  Driven by the
     /// popover's `expandedIds` set, threaded down here so the chevron and the
     /// detail lines animate together.
@@ -2243,6 +2241,7 @@ struct GlanceRow: View {
     /// subtitle).  Lets the row show the plan/cost/renewal detail line even
     /// when a custom subtitle is set — the two never swallow each other here.
     var customInfo: PlatformCustomInfo? = nil
+    var historyModel: MonitorModel? = nil
     /// Tap handler for the row's body — opening or closing the expansion.
     /// The bell is a sibling of the tappable body, so a tap on the bell never
     /// expands a row.
@@ -2254,7 +2253,7 @@ struct GlanceRow: View {
     /// The windows the row's own meters leave out, as extra lines of meters.
     /// A row showing an issue instead of meters has nothing to open.
     private var extraLines: [GlanceMeterLine] {
-        guard issue == nil, !row.isAtCap else { return [] }
+        guard showsExtraMeters, issue == nil, !row.isAtCap else { return [] }
         return glanceExpandedLines(for: row, now: now)
     }
 
@@ -2275,7 +2274,7 @@ struct GlanceRow: View {
     }
 
     private var canExpand: Bool {
-        allowsExpansion && (!extraLines.isEmpty || (origin == .local && !section.providerDetailRows.isEmpty))
+        historyModel != nil || !extraLines.isEmpty || (origin == .local && !section.providerDetailRows.isEmpty)
     }
 
     /// The window the row speaks for: the one closest to its cap, ignoring any
@@ -2324,12 +2323,11 @@ struct GlanceRow: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 if showsAlarmToggle {
-                    alarmToggle
+                    alarmToggle.padding(.leading, Metrics.glanceGutter)
                     Spacer().frame(width: Metrics.glanceLogoGap)
                 }
                 rowBody
             }
-            .padding(.horizontal, Metrics.glanceGutter)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: Metrics.glanceLocalRowHeight)
             if isExpanded && canExpand {
@@ -2441,9 +2439,7 @@ struct GlanceRow: View {
                     .help(helpText)
             }
             Spacer(minLength: Metrics.glanceColumnGap)
-            // Chevron signals click-to-expand only when the row has windows
-            // its two meters leave out.  When false, an invisible spacer
-            // preserves trailing margin so rows stay perfectly left-aligned.
+            // Reserve the same trailing margin in static renders.
             if canExpand {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
@@ -2461,6 +2457,9 @@ struct GlanceRow: View {
                 Spacer().frame(width: Metrics.glanceChevronWidth)
             }
         }
+        .padding(.leading, showsAlarmToggle ? 0 : Metrics.glanceGutter)
+        .padding(.trailing, Metrics.glanceGutter)
+        .frame(maxWidth: .infinity, minHeight: Metrics.glanceLocalRowHeight, alignment: .leading)
         .contentShape(Rectangle())
     }
 
@@ -2534,6 +2533,11 @@ struct GlanceRow: View {
                 ProviderDetailsView(rows: section.providerDetailRows)
                     .padding(.horizontal, Metrics.glanceGutter)
                     .padding(.vertical, 6)
+            }
+            if let historyModel {
+                GlanceUsageHistory(model: historyModel, row: row)
+                    .padding(.horizontal, Metrics.glanceGutter)
+                    .padding(.vertical, 7)
             }
         }
         .padding(.bottom, 4)

@@ -321,14 +321,14 @@ final class GlanceToggleTests: XCTestCase {
         }
     }
 
-    func testAFleetMiniMaxRowNeverExpands() {
+    func testFleetMiniMaxOmitsExtraMetersButKeepsGlanceHistory() {
         let minimax = DisplaySection.rows(for: QuotaPlatformSection(
             providerKey: "minimax", providerLabel: "MiniMax", via: nil, expected: true, windows: []), now: now)[0]
-        XCTAssertFalse(glanceRowAllowsExpansion(minimax, origin: .fleet))
-        XCTAssertTrue(glanceRowAllowsExpansion(minimax, origin: .local), "the local MiniMax row still opens")
+        XCTAssertFalse(glanceRowShowsExtraMeters(minimax, origin: .fleet))
+        XCTAssertTrue(glanceRowShowsExtraMeters(minimax, origin: .local))
         let claude = DisplaySection.rows(for: QuotaPlatformSection(
             providerKey: "anthropic", providerLabel: "Claude", via: nil, expected: true, windows: []), now: now)[0]
-        XCTAssertTrue(glanceRowAllowsExpansion(claude, origin: .fleet))
+        XCTAssertTrue(glanceRowShowsExtraMeters(claude, origin: .fleet))
     }
 
     func testOneColourMarksFollowLightAndDarkAndBrandColoursStay() {
@@ -497,4 +497,151 @@ final class GlanceToggleTests: XCTestCase {
     func testTheRowStillFitsThePopoverWithTheAlarmBellShowing() {
         XCTAssertLessThanOrEqual(Metrics.glanceRowIntrinsicWidth, Metrics.glanceWidth)
     }
+
+    func testGlanceHistoryHonoursSelectedRangeAndKeepsMissingSeriesSeparate() {
+        let window = QuotaWindow(id: "mini-week", provider: "MiniMax", providerKey: "minimax",
+                                 label: "Weekly", remainingPercent: 67, window: "7d",
+                                 occurredAt: "2026-09-21T00:00:00Z", source: "MiniMax")
+        let section = QuotaPlatformSection(providerKey: window.canonicalProviderKey,
+                                           providerLabel: "MiniMax", via: nil, expected: true,
+                                           windows: [QuotaWindowSnapshot(window: window, now: now)])
+        let row = DisplaySection.rows(for: section, now: now)[0]
+        func sample(_ id: String, ago: TimeInterval, percent: Double?) -> AnomalyDetector.Sample {
+            .init(providerKey: row.providerKey, windowId: id,
+                  observedAt: now.addingTimeInterval(-ago), remainingPercent: percent)
+        }
+        let samples = [sample("mini-week", ago: 90_000, percent: 75),
+                       sample("mini-week", ago: 600, percent: 67),
+                       sample("mini-week", ago: 500, percent: nil),
+                       sample("other-window", ago: 400, percent: 33)]
+        let day = GlanceHistoryPoint.build(row: row, samples: samples, now: now, range: .day)
+        XCTAssertEqual(day.map(\.percent), [67])
+        XCTAssertTrue(day.allSatisfy(\.isIsolated))
+        let week = GlanceHistoryPoint.build(row: row, samples: samples, now: now, range: .week)
+        XCTAssertEqual(week.map(\.percent), [75, 67])
+    }
+
+    func testMenuRowWithoutReadingsStillMakesRoomForCompactHistory() throws {
+        let section = QuotaPlatformSection(providerKey: "minimax", providerLabel: "MiniMax",
+                                           via: nil, expected: true, windows: [])
+        let row = try XCTUnwrap(DisplaySection.rows(for: section, now: now).first)
+        func height(expanded: Bool) -> CGFloat {
+            let root = GlanceRow(row: row, now: now, issue: nil, origin: .fleet,
+                                 markStyle: .standard, showsExtraMeters: false, isExpanded: expanded,
+                                 historyModel: model, onTap: {})
+                .frame(width: Metrics.glanceWidth)
+                .fixedSize(horizontal: false, vertical: true)
+            return NSHostingView(rootView: root).fittingSize.height
+        }
+        let collapsed = height(expanded: false)
+        let expanded = height(expanded: true)
+        XCTAssertGreaterThanOrEqual(expanded - collapsed, collapsed * 2)
+        XCTAssertLessThanOrEqual(expanded - collapsed, collapsed * 5)
+    }
+
+
+    func testHistoryRequiresAnEarlierKnownDeadlineAndTheSameAccount() {
+        func reading(_ hoursAgo: Double, _ percent: Double, _ resetHoursAgo: Double?,
+                     account: String = "original", anchorHoursAgo: Double? = nil) -> AnomalyDetector.Sample {
+            .init(providerKey: "minimax", windowId: "weekly", observedAt: now.addingTimeInterval(-hoursAgo * 3600),
+                  remainingPercent: percent, accountKey: account,
+                  resetAt: resetHoursAgo.map { now.addingTimeInterval(-$0 * 3600) },
+                  periodStart: anchorHoursAgo.map { now.addingTimeInterval(-$0 * 3600) })
+        }
+        let prior = reading(10, 43, 2, anchorHoursAgo: 170)
+        let early = reading(8, 100, -158, anchorHoursAgo: 9)
+        XCTAssertEqual(HistoryResetClassifier.displayEvent(previous: prior, current: early), .earlyReset)
+        XCTAssertEqual(HistoryResetClassifier.displayEvent(previous: prior,
+                       current: reading(1, 100, -166)), .nominalRefresh)
+        XCTAssertNil(HistoryResetClassifier.displayEvent(previous: prior,
+                     current: reading(8, 100, -158, account: "other", anchorHoursAgo: 9)))
+        XCTAssertNotEqual(HistoryResetClassifier.displayEvent(previous: reading(10, 43, nil),
+                          current: early), .earlyReset)
+        XCTAssertNotEqual(HistoryResetClassifier.displayEvent(previous: prior,
+                          current: reading(8, 70, -158, anchorHoursAgo: 9)), .earlyReset)
+    }
+
+    func testGlanceShowsAtMostTwoEarlyResetsAndNoNominalRefresh() {
+        let window = QuotaWindow(id: "mini-shift", provider: "MiniMax", providerKey: "minimax",
+                                 label: "5h", remainingPercent: 66, window: "5h",
+                                 occurredAt: "2026-09-21T00:00:00Z", source: "MiniMax")
+        let section = QuotaPlatformSection(providerKey: window.canonicalProviderKey,
+                                           providerLabel: "MiniMax", via: nil, expected: true,
+                                           windows: [QuotaWindowSnapshot(window: window, now: now)])
+        let row = DisplaySection.rows(for: section, now: now)[0]
+        func sample(_ hoursAgo: Double, _ percent: Double, _ deadlineHoursAgo: Double,
+                    id: String = "mini-shift") -> AnomalyDetector.Sample {
+            .init(providerKey: window.canonicalProviderKey, windowId: id,
+                  observedAt: now.addingTimeInterval(-hoursAgo * 3600), remainingPercent: percent,
+                  resetAt: now.addingTimeInterval(-deadlineHoursAgo * 3600))
+        }
+        let samples = [sample(14, 43, 11), sample(12, 100, 7),
+                       sample(10, 43, 7), sample(9, 100, 4),
+                       sample(7, 40, 4), sample(6, 100, 1),
+                       sample(3, 15, 1), sample(0.5, 100, -4.5),
+                       sample(-1, 100, -6)]
+        let events = GlanceEarlyReset.latest(row: row, samples: Array(samples.reversed()), now: now)
+        XCTAssertEqual(events.map(\.date), [now.addingTimeInterval(-6 * 3600),
+                                           now.addingTimeInterval(-9 * 3600)])
+    }
+
+
+    func testEarlyWeeklyRefillSurvivesANominalFiveHourRefreshInTheSamePoll() {
+        func window(_ id: String, _ label: String) -> QuotaWindow {
+            QuotaWindow(id: id, provider: "MiniMax", providerKey: "minimax", label: label,
+                        remainingPercent: 100, window: label,
+                        occurredAt: "2026-09-21T00:00:00Z", source: "MiniMax")
+        }
+        let week = window("test-week", "7d")
+        let short = window("test-short", "5h")
+        let section = QuotaPlatformSection(providerKey: week.canonicalProviderKey,
+                                           providerLabel: "MiniMax", via: nil, expected: true,
+                                           windows: [week, short].map { QuotaWindowSnapshot(window: $0, now: now) })
+        let row = DisplaySection.rows(for: section, now: now)[0]
+        func sample(_ window: QuotaWindow, at time: Date, _ remaining: Double,
+                    due: Date, period: Date) -> AnomalyDetector.Sample {
+            .init(providerKey: window.canonicalProviderKey, windowId: window.id,
+                  observedAt: time, remainingPercent: remaining, accountKey: "same-account",
+                  resetAt: due, periodStart: period)
+        }
+        let prior = now.addingTimeInterval(-300)
+        let oldStart = now.addingTimeInterval(-6 * 86_400)
+        let dueNextDay = now.addingTimeInterval(86_400)
+        let oldWeek = sample(week, at: prior, 43, due: dueNextDay, period: oldStart)
+        let oldShort = sample(short, at: prior, 22, due: now, period: now.addingTimeInterval(-18_000))
+        let freshShort = sample(short, at: now, 100, due: now.addingTimeInterval(18_000), period: now)
+        XCTAssertEqual(HistoryResetClassifier.displayEvent(previous: oldShort, current: freshShort), .nominalRefresh)
+        for nextStart in [oldStart, now] {
+            let freshWeek = sample(week, at: now, 100, due: dueNextDay, period: nextStart)
+            let resets = GlanceEarlyReset.latest(row: row, samples: [oldShort, oldWeek, freshWeek, freshShort], now: now)
+            XCTAssertEqual(resets.map(\.windowID), ["test-week"])
+        }
+    }
+
+    func testHistoryPlanChangeSelectionRejectsForeignLegacyAndNearbyEvents() {
+        func record(_ id: String, _ provider: String, _ window: String?, _ secondsAgo: Double) -> ResetAlertRecord {
+            ResetAlertRecord(id: id, timestamp: now.addingTimeInterval(-secondsAgo), providerKey: provider,
+                             providerTitle: provider, windowId: window, windowLabel: window ?? "Unknown",
+                             remainingPercent: 80, isVendorReset: false, title: id, body: "",
+                             isPlanChange: true)
+        }
+        let foreign = record("foreign", "codex", "week", 30)
+        let legacy = record("legacy", "minimax", nil, 30)
+        let short = record("short", "minimax", "short", 60)
+        let week = record("weekly", "minimax", "week", 30)
+        let nonLocal = record("not-local", "minimax", "other", 30)
+        let range = now.addingTimeInterval(-300)...now
+        let scope: (String?) -> [ResetAlertRecord] = { focus in
+            HistoryResetAlertSelection.scoped([foreign, legacy, short, nonLocal, week], providerKey: "minimax",
+                windowIDs: ["short", "week", "other"], localIDs: ["short", "week"],
+                focusedWindowID: focus, range: range)
+        }
+        XCTAssertEqual(scope("week").map(\.id), ["weekly"])
+        XCTAssertEqual(scope(nil).map(\.id), ["legacy", "short", "weekly"])
+        XCTAssertEqual(HistoryResetAlertSelection.planChange(in: scope("week"), at: week.timestamp)?.id, "weekly")
+        XCTAssertNil(HistoryResetAlertSelection.planChange(in: scope("week"), at: short.timestamp))
+        XCTAssertEqual(HistoryResetAlertSelection.planChange(in: [short, week], at: week.timestamp)?.id, "weekly")
+        XCTAssertNil(HistoryResetAlertSelection.planChange(in: scope(nil), at: week.timestamp))
+    }
+
 }
