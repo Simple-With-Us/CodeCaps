@@ -65,6 +65,23 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
     public var skipReason: String?
     public var occurredAt: String
     public var source: String?
+    /// When a collector last confirmed this exact reading unchanged, as an
+    /// ISO-8601 string, when the server reports one (the quota-windows API's
+    /// top-level `confirmedAt`).  A freshness input only: the reading's own
+    /// `occurredAt` never moves.
+    public var confirmedAt: String? = nil
+    /// When this window's producer was last seen alive for this provider, as
+    /// an ISO-8601 string, when the server reports one (the quota-windows
+    /// API's `producerLastSeenAt`).  It dates the producer, not the reading:
+    /// a producer that polls and finds nothing new still advances it.
+    public var producerLastSeenAt: String? = nil
+    /// What that producer's newest sighting reported (the quota-windows
+    /// API's `producerStatus`): `ok`, `no_change`, `no_usage`,
+    /// `no_allowance`, `no_readings`, `no_quota_windows`, `unavailable`,
+    /// `access_token_missing`, `access_token_rejected`.  A `no_usage`
+    /// sighting means the producer is alive and the provider reports the
+    /// current window has not started.
+    public var producerStatus: String? = nil
     /// When this window's period began, as an ISO-8601 string, when the provider
     /// says so explicitly (Cursor's `billingCycleStart`, Grok's and MiniMax's
     /// period start).  The elapsed-time marker prefers it over a start derived
@@ -123,6 +140,7 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         case remainingPercent, absoluteRemaining, absoluteLimit, quotaUnit, planName, planMetadata
         case remainingUnknown, isExhausted, resetAt, window, status, skip, skipReason
         case occurredAt, source, producerInstanceId, machine
+        case confirmedAt, producerLastSeenAt, producerStatus
     }
 
     public init(
@@ -154,7 +172,10 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         accountKey: String? = nil,
         producerInstanceId: String? = nil,
         machine: String? = nil,
-        sharedPoolOrigin: String? = nil
+        sharedPoolOrigin: String? = nil,
+        confirmedAt: String? = nil,
+        producerLastSeenAt: String? = nil,
+        producerStatus: String? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -185,6 +206,9 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         self.periodStart = periodStart
         self.accountKey = accountKey
         self.sharedPoolOrigin = sharedPoolOrigin
+        self.confirmedAt = confirmedAt
+        self.producerLastSeenAt = producerLastSeenAt
+        self.producerStatus = producerStatus
     }
 
     public init(from decoder: Decoder) throws {
@@ -215,6 +239,9 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         skipReason = try container.decodeIfPresent(String.self, forKey: .skipReason)
         occurredAt = try container.decodeIfPresent(String.self, forKey: .occurredAt) ?? ""
         source = try container.decodeIfPresent(String.self, forKey: .source)
+        confirmedAt = try container.decodeIfPresent(String.self, forKey: .confirmedAt)
+        producerLastSeenAt = try container.decodeIfPresent(String.self, forKey: .producerLastSeenAt)
+        producerStatus = try container.decodeIfPresent(String.self, forKey: .producerStatus)
         if decoder.userInfo[Self.decodeWidgetFreshnessKey] as? Bool == true,
            canonicalProviderKey == "muse-assist" {
             let presentation = try decoder.container(keyedBy: WidgetFreshnessKeys.self)
@@ -228,6 +255,24 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
     public var occurredDate: Date? { ISO8601Date.parse(occurredAt) }
     public var resetDate: Date? { resetAt.flatMap(ISO8601Date.parse) }
     public var periodStartDate: Date? { periodStart.flatMap(ISO8601Date.parse) }
+    public var confirmedDate: Date? { confirmedAt.flatMap(ISO8601Date.parse) }
+    public var producerLastSeenDate: Date? { producerLastSeenAt.flatMap(ISO8601Date.parse) }
+
+    /// The producer-liveness freshness basis for this window: the newest
+    /// time the producer was seen alive AND vouching for this reading —
+    /// an `ok` sighting (a fresh measurement or post) or a `no_change`
+    /// sighting (the producer re-read the provider and found this reading
+    /// unchanged) — validated like a confirmation: never before the
+    /// reading, never in the future.  Every other status returns nil:
+    /// `unavailable` and `no_allowance` do not vouch for a reading, and
+    /// `no_usage` vouches for the producer rather than for a reading in a
+    /// window that has not started, so the snapshot handles it separately.
+    func producerLivenessBasis(now: Date) -> Date? {
+        guard let lastSeen = producerLastSeenDate, let measuredAt = occurredDate,
+              producerStatus == "ok" || producerStatus == "no_change" else { return nil }
+        guard lastSeen >= measuredAt, lastSeen <= now else { return nil }
+        return lastSeen
+    }
 
     /// The canonical key used by native grouping and display.
     public var canonicalProviderKey: String {
@@ -713,8 +758,30 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
     /// Presentation age only:  `observedAt` still names when the reading
     /// was taken, and reading identity, history, reset text and alerts
     /// keep using it.
+    ///
+    /// The basis also takes the producer's liveness sighting into account:
+    /// the server's top-level `confirmedAt` (a confirmation this snapshot
+    /// previously only honoured through the widget sidecar) and a
+    /// `producerLastSeenAt` whose status vouches for the reading (`ok` or
+    /// `no_change`) both count, each validated the same way, and the
+    /// latest of the candidates wins.  A producer that polls every fifteen
+    /// minutes and finds its reading unchanged therefore keeps the row
+    /// current without the reading ever looking newly measured.
     public let freshnessObservedAt: Date?
     public let resetAt: Date?
+    /// When this window's producer was last seen alive, when the server
+    /// reported it.  Presentation only, like `freshnessObservedAt`.
+    public let producerLastSeenAt: Date?
+    /// What that producer's newest sighting reported, when the server
+    /// reported one.  See `QuotaWindow.producerStatus`.
+    public let producerStatus: String?
+    /// The producer is alive and its newest sighting says the current
+    /// window has not started (`no_usage`), with that sighting still
+    /// recent: the row is current, there is simply no activity to read
+    /// yet, and the last real readings stand as readings of their own
+    /// time.  When the sighting ages out, the ordinary rules judge the
+    /// row again, so a producer that stops polling still goes stale.
+    public let producerReportsNoUsage: Bool
 
     public var isFresh: Bool { freshness == .fresh }
     public var isStale: Bool { freshness == .stale }
@@ -742,10 +809,24 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
         let normalized = window.normalizedForExport()
         self.window = normalized
         self.observedAt = normalized.occurredDate
-        self.freshnessObservedAt = normalized.widgetConfirmation(now: now) ?? normalized.occurredDate
+        let serverConfirmation = QuotaFreshnessRule.validConfirmation(
+            normalized.confirmedDate,
+            measuredAt: normalized.occurredDate,
+            resetAt: normalized.resetDate,
+            now: now)
+        self.freshnessObservedAt = [normalized.widgetConfirmation(now: now),
+                                    serverConfirmation,
+                                    normalized.producerLivenessBasis(now: now),
+                                    normalized.occurredDate]
+            .compactMap { $0 }.max() ?? normalized.occurredDate
         self.resetAt = normalized.resetDate
         self.remainingPercent = normalized.boundedRemainingPercent
         self.status = normalized.status
+        self.producerLastSeenAt = normalized.producerLastSeenDate
+        self.producerStatus = normalized.producerStatus
+        self.producerReportsNoUsage = normalized.producerStatus == "no_usage"
+            && QuotaFreshnessRule.isReadingRecent(
+                observedAt: normalized.producerLastSeenDate, now: now)
 
         let isAtCap = remainingPercent.map { QuotaCapRule.isAtCap(remainingPercent: $0) } ?? normalized.isExhausted
         let duration = resetAt.flatMap { end in
@@ -766,7 +847,12 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
             cadenceDuration: duration
         )
 
-        if let resetAt, resetAt <= now {
+        if producerReportsNoUsage {
+            // The producer is alive and the current window has not
+            // started: the row is current with nothing to read yet, even
+            // though the last reading's own period has rolled over.
+            freshness = .fresh
+        } else if let resetAt, resetAt <= now {
             freshness = .awaitingRefresh
         } else if isFreshReading {
             freshness = .fresh
