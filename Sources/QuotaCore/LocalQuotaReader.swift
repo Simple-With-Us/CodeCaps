@@ -57,6 +57,10 @@ public struct LocalQuotaReader: Sendable {
     private static let requestTimeout: TimeInterval = 15
     private static let processTimeout: TimeInterval = 30
     private static let claudeRenewTimeout: TimeInterval = 45
+    /// A stored login inside its last hour is renewed before the read that
+    /// found it, not after it expires — see the proactive block in
+    /// `readClaude()`.
+    private static let claudeProactiveRenewalMargin: TimeInterval = 60 * 60
 
     /// `homeDirectory`, `now`, and the transport/process closures are
     /// injectable solely for offline tests.  Production uses the current home
@@ -101,6 +105,8 @@ public struct LocalQuotaReader: Sendable {
     /// OAuth refresh grant itself and writes the refreshed record back to
     /// the store it came from (see `ClaudeCredentialRenewer`); when that
     /// cannot run, it asks Claude Code to recover its own login instead.
+    /// A login inside its last hour is renewed the same way before the
+    /// read, so the store almost never holds an expired token.
     /// The Antigravity handoff runs
     /// only the npm `antigravity-usage` reader backed by its own saved login - a
     /// silent HTTPS token refresh - and never a sign-in-capable CLI; without that
@@ -183,10 +189,42 @@ public struct LocalQuotaReader: Sendable {
                 }
             }
         }
-        guard let oauth = candidate, let token = firstString(oauth, ["accessToken", "access_token"]) else {
+        guard var oauth = candidate, var token = firstString(oauth, ["accessToken", "access_token"]) else {
             let state = ClaudeLoginState.resolve(hasUsableCredential: false, access: access, renewable: renewable)
             return ProviderRead(provider: provider, windows: [], issue: state.issue,
                                 needsConsent: state.needsConsent)
+        }
+
+        // Proactive renewal:  a login that is still valid but inside its
+        // last hour is renewed now, while the old access token still works,
+        // instead of after it expires.  The grant itself is unchanged —
+        // the renewer stays the only fleet code that performs one, and it
+        // re-reads the store fresh and writes back to the store the login
+        // came from; only the timing moves.  After a grant the stored
+        // expiry jumps hours ahead, so this gate cannot fire again within
+        // the same token's life, and the shared throttle bounds retries
+        // when a grant fails.  The point is that the store almost never
+        // holds an expired token:  every other reader of this login (the
+        // usage collector, a fresh Claude Code start, the remote-control
+        // daemon on its capped restart) loads a live token instead of
+        // finding an expired one it might be tempted to grant from.
+        if ClaudeOAuthParser.renewalDue(in: oauth, now: now(), within: Self.claudeProactiveRenewalMargin) {
+            let renewed = await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) })
+            if renewed {
+                ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
+                let renewedFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
+                let renewedAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
+                let renewedRoot = credentialRoot(renewedAccess)
+                if let fresh = ClaudeOAuthParser.validOAuth(in: renewedFile, now: now())
+                    ?? ClaudeOAuthParser.validOAuth(in: renewedRoot, now: now()),
+                   let freshToken = firstString(fresh, ["accessToken", "access_token"]),
+                   freshToken != token {
+                    oauth = fresh
+                    token = freshToken
+                    file = renewedFile
+                    access = renewedAccess
+                }
+            }
         }
 
         // Capture the selected store before the rejected file token can expire.
