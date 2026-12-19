@@ -14,7 +14,16 @@ import XCTest
 /// readings due and stale.
 final class ProducerLivenessFreshnessTests: XCTestCase {
     private let readAt = "2026-12-18T07:56:58Z"
-    private let evening = ISO8601Date.parse("2026-12-18T18:45:00Z")!
+    private var evening: Date { instant("2026-12-18T18:45:00Z") }
+
+    /// The production parser is private to QuotaCore, so tests parse with
+    /// the same two-formatter shape it uses (fractional first).
+    private func instant(_ string: String) -> Date {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: string) { return date }
+        return ISO8601DateFormatter().date(from: string)!
+    }
 
     private func museCodeWindow(
         resetAt: String? = "2026-12-18T08:04:00Z",
@@ -66,7 +75,7 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
         XCTAssertFalse(snapshot.isStale)
         XCTAssertFalse(snapshot.isAwaitingRefresh)
         // The reading stays a reading of its own time.
-        XCTAssertEqual(snapshot.observedAt, ISO8601Date.parse(readAt))
+        XCTAssertEqual(snapshot.observedAt, instant(readAt))
         XCTAssertEqual(snapshot.remainingPercent, 41)
     }
 
@@ -89,8 +98,8 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
                 producerStatus: "no_change"),
             now: evening)
         XCTAssertTrue(snapshot.isFresh)
-        XCTAssertEqual(snapshot.freshnessObservedAt, ISO8601Date.parse("2026-12-18T18:40:00Z"))
-        XCTAssertEqual(snapshot.observedAt, ISO8601Date.parse("2026-12-18T16:40:50Z"))
+        XCTAssertEqual(snapshot.freshnessObservedAt, instant("2026-12-18T18:40:00Z"))
+        XCTAssertEqual(snapshot.observedAt, instant("2026-12-18T16:40:50Z"))
     }
 
     func testUnavailableSightingDoesNotVouchForTheReading() {
@@ -100,7 +109,7 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
                 producerStatus: "unavailable"),
             now: evening)
         XCTAssertTrue(snapshot.isStale)
-        XCTAssertEqual(snapshot.freshnessObservedAt, ISO8601Date.parse("2026-12-18T16:40:50Z"))
+        XCTAssertEqual(snapshot.freshnessObservedAt, instant("2026-12-18T16:40:50Z"))
     }
 
     func testServerConfirmationAdvancesTheFreshnessBasis() {
@@ -108,8 +117,8 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
             window: museWindow(confirmedAt: "2026-12-18T18:40:00Z"),
             now: evening)
         XCTAssertTrue(snapshot.isFresh)
-        XCTAssertEqual(snapshot.freshnessObservedAt, ISO8601Date.parse("2026-12-18T18:40:00Z"))
-        XCTAssertEqual(snapshot.observedAt, ISO8601Date.parse("2026-12-18T16:40:50Z"))
+        XCTAssertEqual(snapshot.freshnessObservedAt, instant("2026-12-18T18:40:00Z"))
+        XCTAssertEqual(snapshot.observedAt, instant("2026-12-18T16:40:50Z"))
     }
 
     func testLivenessFromBeforeTheReadingIsIgnored() {
@@ -118,7 +127,7 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
                 producerLastSeenAt: "2026-12-18T16:00:00Z",
                 producerStatus: "ok"),
             now: evening)
-        XCTAssertEqual(snapshot.freshnessObservedAt, ISO8601Date.parse("2026-12-18T16:40:50Z"))
+        XCTAssertEqual(snapshot.freshnessObservedAt, instant("2026-12-18T16:40:50Z"))
         XCTAssertTrue(snapshot.isStale)
     }
 
