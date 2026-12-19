@@ -144,6 +144,40 @@ final class ClaudeOAuthParserTests: XCTestCase {
         XCTAssertFalse(ClaudeOAuthParser.isRenewable(in: root, now: now))
     }
 
+    // MARK: - Proactive renewal gate
+
+    func testLoginExpiringInsideTheMarginIsDueForRenewal() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        // Thirty minutes of access life left, margin one hour.
+        let root = oauthRoot(["accessToken": "a", "refreshToken": "r", "expiresAt": 1_700_001_800_000.0])
+        XCTAssertTrue(ClaudeOAuthParser.renewalDue(in: root, now: now, within: 3600))
+        // An already-expired login is due as well.
+        let expired = oauthRoot(["accessToken": "a", "refreshToken": "r", "expiresAt": 1_699_000_000_000.0])
+        XCTAssertTrue(ClaudeOAuthParser.renewalDue(in: expired, now: now, within: 3600))
+    }
+
+    func testLoginWithHoursLeftIsNotDueForRenewal() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root = oauthRoot(["accessToken": "a", "refreshToken": "r", "expiresAt": 1_700_010_800_000.0])
+        XCTAssertFalse(ClaudeOAuthParser.renewalDue(in: root, now: now, within: 3600))
+        // No recorded expiry cannot be scheduled against.
+        XCTAssertFalse(ClaudeOAuthParser.renewalDue(in: oauthRoot(["accessToken": "a", "refreshToken": "r"]), now: now, within: 3600))
+    }
+
+    func testLoginWithoutARefreshTokenIsNotDueForRenewal() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root = oauthRoot(["accessToken": "a", "expiresAt": 1_700_001_800_000.0])
+        XCTAssertFalse(ClaudeOAuthParser.renewalDue(in: root, now: now, within: 3600))
+    }
+
+    func testLoginWithAnExpiredRefreshTokenIsNotDueForRenewal() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root = oauthRoot(["accessToken": "a", "refreshToken": "r",
+                              "expiresAt": 1_700_001_800_000.0,
+                              "refreshTokenExpiresAt": 1_699_500_000_000.0])
+        XCTAssertFalse(ClaudeOAuthParser.renewalDue(in: root, now: now, within: 3600))
+    }
+
     func testMissingRecordOrAccessTokenIsNotRenewable() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         XCTAssertFalse(ClaudeOAuthParser.isRenewable(in: [:], now: now))
