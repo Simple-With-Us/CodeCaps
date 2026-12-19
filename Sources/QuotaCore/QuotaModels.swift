@@ -65,11 +65,6 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
     public var skipReason: String?
     public var occurredAt: String
     public var source: String?
-    /// When a collector last confirmed this exact reading unchanged, as an
-    /// ISO-8601 string, when the server reports one (the quota-windows API's
-    /// top-level `confirmedAt`).  A freshness input only: the reading's own
-    /// `occurredAt` never moves.
-    public var confirmedAt: String? = nil
     /// When this window's producer was last seen alive for this provider, as
     /// an ISO-8601 string, when the server reports one (the quota-windows
     /// API's `producerLastSeenAt`).  It dates the producer, not the reading:
@@ -140,7 +135,7 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         case remainingPercent, absoluteRemaining, absoluteLimit, quotaUnit, planName, planMetadata
         case remainingUnknown, isExhausted, resetAt, window, status, skip, skipReason
         case occurredAt, source, producerInstanceId, machine
-        case confirmedAt, producerLastSeenAt, producerStatus
+        case producerLastSeenAt, producerStatus
     }
 
     public init(
@@ -173,7 +168,6 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         producerInstanceId: String? = nil,
         machine: String? = nil,
         sharedPoolOrigin: String? = nil,
-        confirmedAt: String? = nil,
         producerLastSeenAt: String? = nil,
         producerStatus: String? = nil
     ) {
@@ -206,7 +200,6 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         self.periodStart = periodStart
         self.accountKey = accountKey
         self.sharedPoolOrigin = sharedPoolOrigin
-        self.confirmedAt = confirmedAt
         self.producerLastSeenAt = producerLastSeenAt
         self.producerStatus = producerStatus
     }
@@ -239,7 +232,6 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         skipReason = try container.decodeIfPresent(String.self, forKey: .skipReason)
         occurredAt = try container.decodeIfPresent(String.self, forKey: .occurredAt) ?? ""
         source = try container.decodeIfPresent(String.self, forKey: .source)
-        confirmedAt = try container.decodeIfPresent(String.self, forKey: .confirmedAt)
         producerLastSeenAt = try container.decodeIfPresent(String.self, forKey: .producerLastSeenAt)
         producerStatus = try container.decodeIfPresent(String.self, forKey: .producerStatus)
         if decoder.userInfo[Self.decodeWidgetFreshnessKey] as? Bool == true,
@@ -255,7 +247,6 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
     public var occurredDate: Date? { ISO8601Date.parse(occurredAt) }
     public var resetDate: Date? { resetAt.flatMap(ISO8601Date.parse) }
     public var periodStartDate: Date? { periodStart.flatMap(ISO8601Date.parse) }
-    public var confirmedDate: Date? { confirmedAt.flatMap(ISO8601Date.parse) }
     public var producerLastSeenDate: Date? { producerLastSeenAt.flatMap(ISO8601Date.parse) }
 
     /// The producer-liveness freshness basis for this window: the newest
@@ -760,13 +751,14 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
     /// keep using it.
     ///
     /// The basis also takes the producer's liveness sighting into account:
-    /// the server's top-level `confirmedAt` (a confirmation this snapshot
-    /// previously only honoured through the widget sidecar) and a
-    /// `producerLastSeenAt` whose status vouches for the reading (`ok` or
-    /// `no_change`) both count, each validated the same way, and the
-    /// latest of the candidates wins.  A producer that polls every fifteen
-    /// minutes and finds its reading unchanged therefore keeps the row
-    /// current without the reading ever looking newly measured.
+    /// a `producerLastSeenAt` whose status vouches for the reading (`ok`
+    /// or `no_change`) counts alongside the widget confirmation, each
+    /// validated the same way, and the latest of the candidates wins.  A
+    /// producer that polls every fifteen minutes and finds its reading
+    /// unchanged therefore keeps the row current without the reading ever
+    /// looking newly measured.  The server's top-level `confirmedAt` is
+    /// not a basis here: it belongs to the widget confirmation sidecar,
+    /// which owns that channel end to end.
     public let freshnessObservedAt: Date?
     public let resetAt: Date?
     /// When this window's producer was last seen alive, when the server
@@ -809,13 +801,7 @@ public struct QuotaWindowSnapshot: Equatable, Sendable {
         let normalized = window.normalizedForExport()
         self.window = normalized
         self.observedAt = normalized.occurredDate
-        let serverConfirmation = QuotaFreshnessRule.validConfirmation(
-            normalized.confirmedDate,
-            measuredAt: normalized.occurredDate,
-            resetAt: normalized.resetDate,
-            now: now)
         self.freshnessObservedAt = [normalized.widgetConfirmation(now: now),
-                                    serverConfirmation,
                                     normalized.producerLivenessBasis(now: now),
                                     normalized.occurredDate]
             .compactMap { $0 }.max() ?? normalized.occurredDate
