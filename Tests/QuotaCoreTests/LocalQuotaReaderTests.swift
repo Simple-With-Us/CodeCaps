@@ -257,9 +257,11 @@ final class LocalQuotaReaderTests: XCTestCase {
     func testClaudeFileTokenUsageRejectionTriggersRenewalWhenRefreshTokenPresent() async throws {
         let home = try makeFixtureHome()
         defer { try? FileManager.default.removeItem(at: home) }
+        // Three hours of life left keeps this token outside the proactive
+        // renewal margin, so the test isolates the rejection path.
         try writeJSON(
             ["claudeAiOauth": ["accessToken": "revoked", "refreshToken": "r", "subscriptionType": "max",
-                               "expiresAt": observedAt.addingTimeInterval(3600).timeIntervalSince1970]],
+                               "expiresAt": observedAt.addingTimeInterval(3 * 3600).timeIntervalSince1970]],
             to: home.appendingPathComponent(".claude/.credentials.json"))
         let renewed = Data(#"{"claudeAiOauth":{"accessToken":"fresh","refreshToken":"r","expiresAt":4102444800000}}"#.utf8)
         var renewalRan = 0
@@ -392,6 +394,64 @@ final class LocalQuotaReaderTests: XCTestCase {
         XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 58)
         XCTAssertNil(result.issues["anthropic"], "a renewal that landed must not report an issue")
         XCTAssertTrue(result.consentNeeded.isEmpty)
+    }
+
+    func testClaudeLoginInsideItsLastHourIsRenewedBeforeTheUsageCall() async throws {
+        // Proactive renewal:  the stored token is still valid, with thirty
+        // minutes of life left, so the read renews it first and presents
+        // the refreshed token — the store never reaches an expired state
+        // for another reader to find.
+        let home = try makeFixtureHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeJSON(
+            ["claudeAiOauth": ["accessToken": "aging", "refreshToken": "r", "subscriptionType": "max",
+                               "expiresAt": observedAt.addingTimeInterval(1800).timeIntervalSince1970]],
+            to: home.appendingPathComponent(".claude/.credentials.json"))
+        var renewalRan = 0
+        let reader = LocalQuotaReader(
+            homeDirectory: home,
+            now: { self.observedAt },
+            fetchJSON: { request in
+                if request.url?.path.hasSuffix("/profile") == true { return Self.httpResponse("{}") }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh")
+                return Self.httpResponse(#"{"five_hour":{"utilization":10}}"#)
+            },
+            runAntigravity: { Data("{}".utf8) },
+            renewClaudeLogin: {
+                renewalRan += 1
+                try? self.writeJSON(
+                    ["claudeAiOauth": ["accessToken": "fresh", "refreshToken": "r2", "subscriptionType": "max",
+                                       "expiresAt": 4_102_444_800_000]],
+                    to: home.appendingPathComponent(".claude/.credentials.json"))
+            },
+            renewalThrottle: ClaudeRenewalThrottle(minimumInterval: 0))
+        let result = await reader.read()
+        XCTAssertEqual(renewalRan, 1)
+        XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 90)
+        XCTAssertNil(result.issues["anthropic"])
+    }
+
+    func testClaudeLoginWithHoursLeftIsNotRenewed() async throws {
+        let home = try makeFixtureHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeJSON(
+            ["claudeAiOauth": ["accessToken": "healthy", "refreshToken": "r", "subscriptionType": "max",
+                               "expiresAt": observedAt.addingTimeInterval(3 * 3600).timeIntervalSince1970]],
+            to: home.appendingPathComponent(".claude/.credentials.json"))
+        let reader = LocalQuotaReader(
+            homeDirectory: home,
+            now: { self.observedAt },
+            fetchJSON: { request in
+                if request.url?.path.hasSuffix("/profile") == true { return Self.httpResponse("{}") }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer healthy")
+                return Self.httpResponse(#"{"five_hour":{"utilization":10}}"#)
+            },
+            runAntigravity: { Data("{}".utf8) },
+            renewClaudeLogin: { XCTFail("a login with hours left must not be renewed") },
+            renewalThrottle: ClaudeRenewalThrottle(minimumInterval: 0))
+        let result = await reader.read()
+        XCTAssertEqual(result.windows.first { $0.providerKey == "anthropic" }?.remainingPercent, 90)
+        XCTAssertNil(result.issues["anthropic"])
     }
 
     func testClaudeKeychainReaderTimeoutDoesNotHoldRefresh() async throws {
