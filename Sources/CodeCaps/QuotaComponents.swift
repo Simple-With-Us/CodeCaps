@@ -1403,6 +1403,7 @@ struct QuotaRow: View {
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
                     if snapshot.observedAt == nil { Text("not reported") }
+                    else if snapshot.producerReportsNoUsage { Text("no activity in the current window") }
                     else if snapshot.isStale { Text("stale").foregroundStyle(Theme.warning) }
                 }
                 .font(.caption2)
