@@ -46,8 +46,7 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
 
     private func museWindow(
         producerLastSeenAt: String? = nil,
-        producerStatus: String? = nil,
-        confirmedAt: String? = nil
+        producerStatus: String? = nil
     ) -> QuotaWindow {
         QuotaWindow(
             id: "muse-weekly",
@@ -58,7 +57,6 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
             window: "7d",
             occurredAt: "2026-12-18T16:40:50Z",
             producerInstanceId: "htch-runtime",
-            confirmedAt: confirmedAt,
             producerLastSeenAt: producerLastSeenAt,
             producerStatus: producerStatus
         )
@@ -112,15 +110,6 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
         XCTAssertEqual(snapshot.freshnessObservedAt, instant("2026-12-18T16:40:50Z"))
     }
 
-    func testServerConfirmationAdvancesTheFreshnessBasis() {
-        let snapshot = QuotaWindowSnapshot(
-            window: museWindow(confirmedAt: "2026-12-18T18:40:00Z"),
-            now: evening)
-        XCTAssertTrue(snapshot.isFresh)
-        XCTAssertEqual(snapshot.freshnessObservedAt, instant("2026-12-18T18:40:00Z"))
-        XCTAssertEqual(snapshot.observedAt, instant("2026-12-18T16:40:50Z"))
-    }
-
     func testLivenessFromBeforeTheReadingIsIgnored() {
         let snapshot = QuotaWindowSnapshot(
             window: museWindow(
@@ -138,6 +127,5 @@ final class ProducerLivenessFreshnessTests: XCTestCase {
         let window = try XCTUnwrap(response.windows.first)
         XCTAssertEqual(window.producerLastSeenAt, "2026-12-18T18:36:00Z")
         XCTAssertEqual(window.producerStatus, "no_usage")
-        XCTAssertNil(window.confirmedAt)
     }
 }
