@@ -257,9 +257,11 @@ final class LocalQuotaReaderTests: XCTestCase {
     func testClaudeFileTokenUsageRejectionTriggersRenewalWhenRefreshTokenPresent() async throws {
         let home = try makeFixtureHome()
         defer { try? FileManager.default.removeItem(at: home) }
+        // Three hours of life left keeps this token outside the proactive
+        // renewal margin, so the test isolates the rejection path.
         try writeJSON(
             ["claudeAiOauth": ["accessToken": "revoked", "refreshToken": "r", "subscriptionType": "max",
-                               "expiresAt": observedAt.addingTimeInterval(3600).timeIntervalSince1970]],
+                               "expiresAt": observedAt.addingTimeInterval(3 * 3600).timeIntervalSince1970]],
             to: home.appendingPathComponent(".claude/.credentials.json"))
         let renewed = Data(#"{"claudeAiOauth":{"accessToken":"fresh","refreshToken":"r","expiresAt":4102444800000}}"#.utf8)
         var renewalRan = 0
