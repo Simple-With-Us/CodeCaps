@@ -921,4 +921,106 @@ final class WidgetParseContractTests: XCTestCase {
                        "the extra allowance and the weekly window, once each")
         XCTAssertEqual(entities.count, 4, "no window lost, none duplicated: \(entities.map(\.id))")
     }
+
+    // MARK: - Producer liveness (the Dec 20, 2026 screenshot shapes)
+
+    /// The Muse Assist shape from the Dec 20, 2026 screenshot:  the weekly
+    /// reading is days old, but the server sighted its producer minutes ago
+    /// reporting the reading unchanged (`no_change`).  The companion counts
+    /// that sighting toward freshness since #623; the widget dropped the
+    /// two fields at decode, so the same row read stale here.  The sighting
+    /// vouches for the reading without restamping it, and the same window
+    /// with no sighting at all keeps the stale reading its timestamps earn.
+    func testNoChangeSightingKeepsAnOldMuseReadingCurrent() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let iso = ISO8601DateFormatter()
+        let measured = now.addingTimeInterval(-2 * 86_400)
+        let reset = now.addingTimeInterval(3 * 86_400)
+        let sighting = now.addingTimeInterval(-5 * 60)
+        var weekly = wire("fixture:muse:weekly", "muse", "weekly", 71,
+                          "Weekly limit", stamp: iso.string(from: measured), reset: iso.string(from: reset))
+        weekly["producerInstanceId"] = "htch-runtime"
+        weekly["producerLastSeenAt"] = iso.string(from: sighting)
+        weekly["producerStatus"] = "no_change"
+        let parsed = WidgetPresentation.parseSnapshot(
+            data: try JSONSerialization.data(withJSONObject: ["windows": [weekly]]), now: now)
+        let window = try XCTUnwrap(parsed.flatMap(\.windows).first)
+        XCTAssertEqual(window.producerLastSeenAt, sighting)
+        XCTAssertEqual(window.producerStatus, "no_change")
+        XCTAssertEqual(window.observedAt, measured)
+        XCTAssertTrue(window.isFresh(now: now))
+        XCTAssertFalse(window.isStale(now: now))
+
+        var unsighted = weekly
+        unsighted.removeValue(forKey: "producerLastSeenAt")
+        unsighted.removeValue(forKey: "producerStatus")
+        let reparsed = WidgetPresentation.parseSnapshot(
+            data: try JSONSerialization.data(withJSONObject: ["windows": [unsighted]]), now: now)
+        let staleWindow = try XCTUnwrap(reparsed.flatMap(\.windows).first)
+        XCTAssertNil(staleWindow.producerLastSeenAt)
+        XCTAssertNil(staleWindow.producerStatus)
+        XCTAssertFalse(staleWindow.isFresh(now: now))
+        XCTAssertTrue(staleWindow.isStale(now: now))
+    }
+
+    /// The Muse Code shape from the same screenshot:  the last numeric
+    /// reading is two days old, and the Mac producer has polled since,
+    /// reporting it measured no usage in the current period (`no_usage`).
+    /// A recent sighting like that is itself current information — the
+    /// producer is alive and the allowance is untouched — so the row reads
+    /// current; once the sighting itself ages out, the ordinary rules take
+    /// the row back.
+    func testNoUsageSightingKeepsAnOldMuseCodeReadingCurrent() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let iso = ISO8601DateFormatter()
+        let measured = now.addingTimeInterval(-2 * 86_400)
+        let reset = now.addingTimeInterval(12 * 3_600)
+        var weekly = wire("fixture:muse-code:weekly", "muse-code", "weekly", 11,
+                          "weekly", stamp: iso.string(from: measured), reset: iso.string(from: reset))
+        weekly["producerInstanceId"] = "Mac.Jays.Services"
+        weekly["producerStatus"] = "no_usage"
+
+        weekly["producerLastSeenAt"] = iso.string(from: now.addingTimeInterval(-13 * 60))
+        let parsed = WidgetPresentation.parseSnapshot(
+            data: try JSONSerialization.data(withJSONObject: ["windows": [weekly]]), now: now)
+        let window = try XCTUnwrap(parsed.flatMap(\.windows).first)
+        XCTAssertEqual(window.producerStatus, "no_usage")
+        XCTAssertTrue(window.producerReportsNoUsage(now: now))
+        XCTAssertEqual(window.observedAt, measured)
+        XCTAssertTrue(window.isFresh(now: now))
+        XCTAssertFalse(window.isStale(now: now))
+
+        weekly["producerLastSeenAt"] = iso.string(from: now.addingTimeInterval(-2 * 86_400))
+        let aged = WidgetPresentation.parseSnapshot(
+            data: try JSONSerialization.data(withJSONObject: ["windows": [weekly]]), now: now)
+        let agedWindow = try XCTUnwrap(aged.flatMap(\.windows).first)
+        XCTAssertFalse(agedWindow.producerReportsNoUsage(now: now))
+        XCTAssertFalse(agedWindow.isFresh(now: now))
+        XCTAssertTrue(agedWindow.isStale(now: now))
+    }
+
+    /// A sighting vouches only under the companion's validation:  an
+    /// `ok`/`no_change` sighting older than the reading itself, or one in
+    /// the future, proves nothing, and any other status never vouches at
+    /// all.  Each of these rows keeps the stale reading its timestamps earn.
+    func testSightingsThatCannotVouchLeaveTheReadingStale() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let iso = ISO8601DateFormatter()
+        let measured = now.addingTimeInterval(-2 * 86_400)
+        let reset = now.addingTimeInterval(3 * 86_400)
+        for (status, sighting) in [("ok", measured.addingTimeInterval(-3_600)),
+                                   ("no_change", now.addingTimeInterval(3_600)),
+                                   ("unavailable", now.addingTimeInterval(-5 * 60))] {
+            var weekly = wire("fixture:muse:weekly", "muse", "weekly", 71,
+                              "Weekly limit", stamp: iso.string(from: measured), reset: iso.string(from: reset))
+            weekly["producerInstanceId"] = "htch-runtime"
+            weekly["producerLastSeenAt"] = iso.string(from: sighting)
+            weekly["producerStatus"] = status
+            let parsed = WidgetPresentation.parseSnapshot(
+                data: try JSONSerialization.data(withJSONObject: ["windows": [weekly]]), now: now)
+            let window = try XCTUnwrap(parsed.flatMap(\.windows).first)
+            XCTAssertFalse(window.isFresh(now: now), status)
+            XCTAssertTrue(window.isStale(now: now), status)
+        }
+    }
 }
