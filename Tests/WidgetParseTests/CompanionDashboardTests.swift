@@ -184,4 +184,81 @@ final class CompanionDashboardTests: XCTestCase {
         XCTAssertNotEqual(series[history[1].id], series[history[3].id])
         XCTAssertEqual(series[history[3].id], series[history[4].id])
     }
+
+    // MARK: - Producer liveness freshness (Dec 20, 2026 screenshot)
+
+    /// The Muse Code shape from the Dec 20, 2026 screenshot:  the last
+    /// numeric reading is two days old, and the producer has polled every
+    /// fifteen minutes since, reporting the current period has no usage.
+    /// The Mac reads that as current with no activity; the phone must too.
+    func testNoUsageSightingKeepsThePhoneRowCurrent() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = CompanionWindowItem(
+            id: "muse-code:weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 11, resetAt: now.addingTimeInterval(3 * 86_400),
+            reportedAt: now.addingTimeInterval(-2 * 86_400),
+            producerLastSeenAt: now.addingTimeInterval(-60),
+            producerStatus: "no_usage", rawWindowToken: "7d")
+        XCTAssertTrue(window.producerReportsNoUsage(now: now))
+        XCTAssertTrue(window.isFresh(now: now))
+        XCTAssertNil(window.staleReadingCue(now: now))
+    }
+
+    /// The Muse Assist shape from the same screenshot:  the reading is a
+    /// day old, and the producer keeps sighting it unchanged, so the
+    /// sighting — not the reading's own age — is the freshness basis.
+    func testNoChangeSightingKeepsThePhoneRowCurrent() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = CompanionWindowItem(
+            id: "muse-assist:weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 71, resetAt: now.addingTimeInterval(4 * 86_400),
+            reportedAt: now.addingTimeInterval(-86_400),
+            producerLastSeenAt: now.addingTimeInterval(-120),
+            producerStatus: "no_change", rawWindowToken: "7d")
+        XCTAssertTrue(window.isFresh(now: now))
+        XCTAssertNil(window.staleReadingCue(now: now))
+    }
+
+    /// A sighting that found the producer unavailable vouches for nothing:
+    /// the row ages by the reading alone, exactly as before.
+    func testUnavailableSightingDoesNotKeepThePhoneRowCurrent() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = CompanionWindowItem(
+            id: "muse-assist:weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 71, resetAt: now.addingTimeInterval(4 * 86_400),
+            reportedAt: now.addingTimeInterval(-86_400),
+            producerLastSeenAt: now.addingTimeInterval(-120),
+            producerStatus: "unavailable", rawWindowToken: "7d")
+        XCTAssertFalse(window.isFresh(now: now))
+        XCTAssertNotNil(window.staleReadingCue(now: now))
+    }
+
+    /// A no-usage report is only current while the sighting itself is
+    /// recent; once it ages out, the ordinary rules return.
+    func testAgedOutNoUsageSightingReturnsToStale() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = CompanionWindowItem(
+            id: "muse-code:weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 11, resetAt: now.addingTimeInterval(3 * 86_400),
+            reportedAt: now.addingTimeInterval(-2 * 86_400),
+            producerLastSeenAt: now.addingTimeInterval(-7_200),
+            producerStatus: "no_usage", rawWindowToken: "7d")
+        XCTAssertFalse(window.producerReportsNoUsage(now: now))
+        XCTAssertFalse(window.isFresh(now: now))
+        XCTAssertNotNil(window.staleReadingCue(now: now))
+    }
+
+    /// A sighting from before the reading cannot vouch for it.
+    func testLivenessFromBeforeTheReadingIsIgnored() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reported = now.addingTimeInterval(-86_400)
+        let window = CompanionWindowItem(
+            id: "muse-assist:weekly", label: "7-day window", cadence: "7d",
+            remainingPercent: 71, resetAt: now.addingTimeInterval(4 * 86_400),
+            reportedAt: reported,
+            producerLastSeenAt: reported.addingTimeInterval(-3_600),
+            producerStatus: "ok", rawWindowToken: "7d")
+        XCTAssertFalse(window.isFresh(now: now))
+        XCTAssertNotNil(window.staleReadingCue(now: now))
+    }
 }
