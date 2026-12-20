@@ -16,6 +16,15 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     public let isMasked: Bool
     public let observedAt: Date?
     public let confirmedAt: Date?
+    /// When the server last sighted this window's producer, and what that
+    /// producer reported then (wire `producerLastSeenAt` / `producerStatus`,
+    /// attached by Usage Monitor's projection from its liveness records).  A
+    /// producer that keeps reporting an unchanged reading — or that reports
+    /// it measured no usage in the current period — is alive, so its
+    /// sighting vouches for the reading the way a confirmation does.  Nil in
+    /// payloads recorded before the widget carried them.
+    public let producerLastSeenAt: Date?
+    public let producerStatus: String?
     /// True when the window is the extra allowance of another window on the
     /// same plan.  The label cannot answer this:  an extra allowance is
     /// rewritten into the same "Other limit" copy every unknown window gets,
@@ -80,6 +89,8 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
         isMasked: Bool = false,
         observedAt: Date? = nil,
         confirmedAt: Date? = nil,
+        producerLastSeenAt: Date? = nil,
+        producerStatus: String? = nil,
         barQualifier: String = "",
         isExtraAllowance: Bool = false,
         isSupplementaryVideoQuota: Bool = false,
@@ -99,6 +110,8 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
         self.isMasked = isMasked
         self.observedAt = observedAt
         self.confirmedAt = confirmedAt
+        self.producerLastSeenAt = producerLastSeenAt
+        self.producerStatus = producerStatus
         self.explicitBarQualifier = barQualifier
         self.rawWindowToken = rawWindowToken
         self.wireLabel = wireLabel
@@ -115,6 +128,7 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     /// reading the way the Mac's dashboard and the cap rule do.
     public func isStale(now: Date = Date()) -> Bool {
         guard observedAt != nil else { return false }
+        if producerReportsNoUsage(now: now) { return false }
         return !QuotaFreshnessRule.isReadingRecent(observedAt: freshnessObservation(now: now), now: now)
     }
 
@@ -124,18 +138,51 @@ public struct WidgetWindowItem: Identifiable, Equatable, Sendable {
     /// A window whose reset has already passed is waiting for a fresh reading,
     /// so its old number says nothing about the plan now.
     public func isFresh(now: Date = Date()) -> Bool {
-        QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)
+        if producerReportsNoUsage(now: now) { return true }
+        return QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)
     }
 
-    /// The instant freshness is judged by:  the validated confirmation when
-    /// one exists, else the reading's own observation time.  Internal rather
-    /// than fileprivate so the widget's detail view dates its staleness cue
-    /// by the same basis `isFresh` and `isStale` use, instead of the raw
-    /// observation time, which could print a stale cue under a row the
-    /// widget itself calls fresh.
+    /// The instant freshness is judged by:  the newest of the validated
+    /// confirmation and the producer-liveness basis, else the reading's own
+    /// observation time.  Internal rather than fileprivate so the widget's
+    /// detail view dates its staleness cue by the same basis `isFresh` and
+    /// `isStale` use, instead of the raw observation time, which could print
+    /// a stale cue under a row the widget itself calls fresh.
     func freshnessObservation(now: Date) -> Date? {
-        QuotaFreshnessRule.validConfirmation(confirmedAt, measuredAt: observedAt, resetAt: resetAt, now: now)
-            ?? observedAt
+        var candidates: [Date] = []
+        if let confirmation = QuotaFreshnessRule.validConfirmation(
+            confirmedAt, measuredAt: observedAt, resetAt: resetAt, now: now) {
+            candidates.append(confirmation)
+        }
+        if let liveness = producerLivenessBasis(now: now) {
+            candidates.append(liveness)
+        }
+        return candidates.max() ?? observedAt
+    }
+
+    /// The freshness basis a producer sighting contributes, mirroring
+    /// QuotaCore's `QuotaWindowSnapshot`:  only a sighting whose producer
+    /// reported the reading measured (`ok`) or unchanged (`no_change`)
+    /// vouches for it, and only when the sighting is not older than the
+    /// reading itself and not in the future — the same validation a widget
+    /// confirmation gets.
+    fileprivate func producerLivenessBasis(now: Date) -> Date? {
+        guard let producerStatus, producerStatus == "ok" || producerStatus == "no_change"
+        else { return nil }
+        return QuotaFreshnessRule.validConfirmation(
+            producerLastSeenAt, measuredAt: observedAt, resetAt: resetAt, now: now)
+    }
+
+    /// Whether the producer has been sighted recently reporting it measured
+    /// nothing in this window's current period.  That report is itself
+    /// current information about the window — the producer is alive and the
+    /// allowance is untouched — so the row is current however old the last
+    /// numeric reading is.  Mirrors QuotaCore's
+    /// `QuotaWindowSnapshot.producerReportsNoUsage`, so the widget and the
+    /// Mac answer the same question about one account the same way.
+    public func producerReportsNoUsage(now: Date = Date()) -> Bool {
+        producerStatus == "no_usage"
+            && QuotaFreshnessRule.isReadingRecent(observedAt: producerLastSeenAt, now: now)
     }
 
     /// Whether this window's reading is newer than another's, so the fresher
@@ -847,6 +894,8 @@ public enum WidgetPresentation {
         let source: String?
         let machine: String?
         let producerInstanceId: String?
+        let producerLastSeenAt: String?
+        let producerStatus: String?
         let remainingUnknown: Bool?
         let absoluteRemaining: Double?
         let quotaUnit: String?
@@ -869,7 +918,8 @@ public enum WidgetPresentation {
         private enum CodingKeys: String, CodingKey {
             case id, provider, providerKey, label, remainingPercent, isExhausted
             case modelType, modelId, window, resetAt, occurredAt, reportedAt, confirmedAt, via, source, machine
-            case producerInstanceId, remainingUnknown, absoluteRemaining, quotaUnit, plan, planName, planMetadata
+            case producerInstanceId, producerLastSeenAt, producerStatus
+            case remainingUnknown, absoluteRemaining, quotaUnit, plan, planName, planMetadata
             case planDetectedName, planUserName, planUserCostUsd, planUserRenewalDateText
             case planUserSubtitle, planShowCostAndRenewal, planHasMismatch, planUserUpdatedAt
             case windowKey
@@ -895,6 +945,8 @@ public enum WidgetPresentation {
             source = try container.decodeIfPresent(String.self, forKey: .source)
             machine = try container.decodeIfPresent(String.self, forKey: .machine)
             producerInstanceId = try container.decodeIfPresent(String.self, forKey: .producerInstanceId)
+            producerLastSeenAt = try container.decodeIfPresent(String.self, forKey: .producerLastSeenAt)
+            producerStatus = try container.decodeIfPresent(String.self, forKey: .producerStatus)
             remainingUnknown = try container.decodeIfPresent(Bool.self, forKey: .remainingUnknown)
             absoluteRemaining = try container.decodeIfPresent(Double.self, forKey: .absoluteRemaining)
             quotaUnit = try container.decodeIfPresent(String.self, forKey: .quotaUnit)
@@ -1386,6 +1438,8 @@ public enum WidgetPresentation {
                 isMasked: false,
                 observedAt: observed,
                 confirmedAt: providerKey == "muse-assist" ? parseDate(from: w.confirmedAt) : nil,
+                producerLastSeenAt: parseDate(from: w.producerLastSeenAt),
+                producerStatus: w.producerStatus,
                 isExtraAllowance: isExtraAllowance,
                 isSupplementaryVideoQuota: isSupplementaryVideo,
                 isModelDetail: isModelDetail,
@@ -1589,7 +1643,9 @@ public enum WidgetPresentation {
                 resetAt: reset,
                 isExhausted: fiveHourSpent,
                 isMasked: weeklyExhausted,
-                observedAt: parseDate(from: f.reportedAt) ?? parseDate(from: f.occurredAt)
+                observedAt: parseDate(from: f.reportedAt) ?? parseDate(from: f.occurredAt),
+                producerLastSeenAt: parseDate(from: f.producerLastSeenAt),
+                producerStatus: f.producerStatus
             ))
         }
 
@@ -1610,6 +1666,8 @@ public enum WidgetPresentation {
                 isExhausted: QuotaCapRule.isExhausted(remainingPercent: w.remainingPercent,
                                                       providerSaysExhausted: w.isExhausted ?? false),
                 observedAt: parseDate(from: w.reportedAt) ?? parseDate(from: w.occurredAt),
+                producerLastSeenAt: parseDate(from: w.producerLastSeenAt),
+                producerStatus: w.producerStatus,
                 isModelDetail: true
             ))
         }
@@ -1628,7 +1686,9 @@ public enum WidgetPresentation {
                 resetAt: reset,
                 isExhausted: weeklyExhausted,
                 isMasked: false,
-                observedAt: parseDate(from: w.reportedAt) ?? parseDate(from: w.occurredAt)
+                observedAt: parseDate(from: w.reportedAt) ?? parseDate(from: w.occurredAt),
+                producerLastSeenAt: parseDate(from: w.producerLastSeenAt),
+                producerStatus: w.producerStatus
             ))
         }
 
