@@ -106,6 +106,15 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
     /// When this feed last reported the window (wire `reportedAt`, else `occurredAt`).
     public let reportedAt: Date?
     public let confirmedAt: Date?
+    /// When the server last sighted this window's producer, and what that
+    /// producer reported then (wire `producerLastSeenAt` / `producerStatus`,
+    /// attached by Usage Monitor's projection from its liveness records).  A
+    /// producer that keeps reporting an unchanged reading — or that reports
+    /// it measured no usage in the current period — is alive, so its
+    /// sighting vouches for the reading the way a confirmation does.  Nil in
+    /// snapshots recorded before the phone carried them.
+    public let producerLastSeenAt: Date?
+    public let producerStatus: String?
     public let producerInstanceId: String?
     /// Normalized allowance key used to pair primary and mirror windows.
     public let normalizedWindowKey: String
@@ -138,6 +147,8 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
         quotaUnit: String? = nil,
         reportedAt: Date? = nil,
         confirmedAt: Date? = nil,
+        producerLastSeenAt: Date? = nil,
+        producerStatus: String? = nil,
         normalizedWindowKey: String = "",
         producerInstanceId: String? = nil,
         rawWindowToken: String? = nil,
@@ -163,6 +174,8 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
         self.quotaUnit = quotaUnit
         self.reportedAt = reportedAt
         self.confirmedAt = confirmedAt
+        self.producerLastSeenAt = producerLastSeenAt
+        self.producerStatus = producerStatus
         self.producerInstanceId = producerInstanceId
         self.normalizedWindowKey = normalizedWindowKey.isEmpty
             ? Self.fallbackNormalizedWindowKey(cadence: cadence, label: label, resetAt: resetAt)
@@ -203,6 +216,8 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
             quotaUnit: quotaUnit,
             reportedAt: reportedAt,
             confirmedAt: confirmedAt,
+            producerLastSeenAt: producerLastSeenAt,
+            producerStatus: producerStatus,
             normalizedWindowKey: normalizedWindowKey,
             producerInstanceId: producerInstanceId,
             rawWindowToken: rawWindowToken,
@@ -216,6 +231,7 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
         case isSupplementaryVideoQuota, isScopedPoolAllowance, isSubModelLimit
         case absoluteRemaining, absoluteLimit, quotaUnit
         case reportedAt, confirmedAt, observedAt, normalizedWindowKey, producerInstanceId, rawWindowToken, subModelName
+        case producerLastSeenAt, producerStatus
     }
 
     public init(from decoder: Decoder) throws {
@@ -242,6 +258,8 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
         reportedAt = try container.decodeIfPresent(Date.self, forKey: .reportedAt)
             ?? container.decodeIfPresent(Date.self, forKey: .observedAt)
         confirmedAt = try container.decodeIfPresent(Date.self, forKey: .confirmedAt)
+        producerLastSeenAt = try container.decodeIfPresent(Date.self, forKey: .producerLastSeenAt)
+        producerStatus = try container.decodeIfPresent(String.self, forKey: .producerStatus)
         let decodedKey = try container.decodeIfPresent(String.self, forKey: .normalizedWindowKey) ?? ""
         normalizedWindowKey = decodedKey.isEmpty
             ? Self.fallbackNormalizedWindowKey(cadence: cadence, label: label, resetAt: resetAt)
@@ -268,6 +286,8 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
         try container.encodeIfPresent(quotaUnit, forKey: .quotaUnit)
         try container.encodeIfPresent(reportedAt, forKey: .reportedAt)
         try container.encodeIfPresent(confirmedAt, forKey: .confirmedAt)
+        try container.encodeIfPresent(producerLastSeenAt, forKey: .producerLastSeenAt)
+        try container.encodeIfPresent(producerStatus, forKey: .producerStatus)
         try container.encodeIfPresent(producerInstanceId, forKey: .producerInstanceId)
         try container.encodeIfPresent(rawWindowToken, forKey: .rawWindowToken)
         try container.encodeIfPresent(subModelName, forKey: .subModelName)
@@ -357,12 +377,45 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
     /// waiting for a fresh reading, so its old number says nothing about the
     /// plan now and it cannot bind a cap.
     public func isFresh(now: Date = Date()) -> Bool {
-        QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)
+        if producerReportsNoUsage(now: now) { return true }
+        return QuotaFreshnessRule.isFresh(observedAt: freshnessObservation(now: now), resetAt: resetAt, now: now)
     }
 
     fileprivate func freshnessObservation(now: Date) -> Date? {
-        QuotaFreshnessRule.validConfirmation(confirmedAt, measuredAt: reportedAt, resetAt: resetAt, now: now)
-            ?? reportedAt
+        var candidates: [Date] = []
+        if let confirmation = QuotaFreshnessRule.validConfirmation(
+            confirmedAt, measuredAt: reportedAt, resetAt: resetAt, now: now) {
+            candidates.append(confirmation)
+        }
+        if let liveness = producerLivenessBasis(now: now) {
+            candidates.append(liveness)
+        }
+        return candidates.max() ?? reportedAt
+    }
+
+    /// The freshness basis a producer sighting contributes, mirroring
+    /// QuotaCore's `QuotaWindowSnapshot`:  only a sighting whose producer
+    /// reported the reading measured (`ok`) or unchanged (`no_change`)
+    /// vouches for it, and only when the sighting is not older than the
+    /// reading itself and not in the future — the same validation a widget
+    /// confirmation gets.
+    fileprivate func producerLivenessBasis(now: Date) -> Date? {
+        guard let producerStatus, producerStatus == "ok" || producerStatus == "no_change"
+        else { return nil }
+        return QuotaFreshnessRule.validConfirmation(
+            producerLastSeenAt, measuredAt: reportedAt, resetAt: resetAt, now: now)
+    }
+
+    /// Whether the producer has been sighted recently reporting it measured
+    /// nothing in this window's current period.  That report is itself
+    /// current information about the window — the producer is alive and the
+    /// allowance is untouched — so the row is current however old the last
+    /// numeric reading is.  Mirrors QuotaCore's
+    /// `QuotaWindowSnapshot.producerReportsNoUsage`, so the phone and the
+    /// Mac answer the same question about one account the same way.
+    public func producerReportsNoUsage(now: Date = Date()) -> Bool {
+        producerStatus == "no_usage"
+            && QuotaFreshnessRule.isReadingRecent(observedAt: producerLastSeenAt, now: now)
     }
 
     /// The "how old is this number" cue for a live-period window whose
@@ -389,6 +442,7 @@ public struct CompanionWindowItem: Identifiable, Codable, Equatable, Sendable {
     /// alarm decision; it only dates the reading.
     public func staleReadingCue(now: Date = Date()) -> String? {
         guard !isMasked else { return nil }
+        if producerReportsNoUsage(now: now) { return nil }
         if let cue = QuotaStalenessRule.cue(observedAt: freshnessObservation(now: now),
                                             resetAt: resetAt,
                                             now: now,
@@ -1992,6 +2046,12 @@ public final class CompanionQuotaModel: ObservableObject {
         let skip: Bool?
         let skipReason: String?
         let producerInstanceId: String?
+        /// Producer liveness, attached by the server's projection from its
+        /// liveness records:  when this window's producer was last sighted
+        /// and what it reported then.  Decoded so the freshness basis can
+        /// count a live producer's sighting, not only the reading's own age.
+        let producerLastSeenAt: String?
+        let producerStatus: String?
         let machine: String?
         let remainingUnknown: Bool?
         let plan: String?
@@ -2016,7 +2076,8 @@ public final class CompanionQuotaModel: ObservableObject {
             case id, provider, providerKey, label, remainingPercent, isExhausted
             case modelType, modelId, window, source, via, resetAt, occurredAt, reportedAt, confirmedAt
             case quotaUnit, absoluteRemaining, absoluteLimit, skip, skipReason
-            case producerInstanceId, machine, remainingUnknown, plan, planName, planMetadata
+            case producerInstanceId, producerLastSeenAt, producerStatus
+            case machine, remainingUnknown, plan, planName, planMetadata
             case planDetectedName, planUserName, planUserCostUsd, planUserRenewalDateText
             case planUserSubtitle, planShowCostAndRenewal, planHasMismatch, planUserUpdatedAt
             case windowKey
@@ -2046,6 +2107,8 @@ public final class CompanionQuotaModel: ObservableObject {
             skip = try container.decodeIfPresent(Bool.self, forKey: .skip)
             skipReason = try container.decodeIfPresent(String.self, forKey: .skipReason)
             producerInstanceId = try container.decodeIfPresent(String.self, forKey: .producerInstanceId)
+            producerLastSeenAt = try container.decodeIfPresent(String.self, forKey: .producerLastSeenAt)
+            producerStatus = try container.decodeIfPresent(String.self, forKey: .producerStatus)
             machine = try container.decodeIfPresent(String.self, forKey: .machine)
             remainingUnknown = try container.decodeIfPresent(Bool.self, forKey: .remainingUnknown)
             plan = try container.decodeIfPresent(String.self, forKey: .plan)
@@ -2736,6 +2799,8 @@ public final class CompanionQuotaModel: ObservableObject {
                 reportedAt: parsedReportedAt,
                 confirmedAt: providerKey == "muse-assist"
                     ? CompanionDateFormatter.date(from: w.confirmedAt) : nil,
+                producerLastSeenAt: CompanionDateFormatter.date(from: w.producerLastSeenAt),
+                producerStatus: w.producerStatus,
                 normalizedWindowKey: cadenceKey,
                 producerInstanceId: w.producerInstanceId,
                 rawWindowToken: effectiveWindowToken,
@@ -3173,6 +3238,8 @@ public final class CompanionQuotaModel: ObservableObject {
                 absoluteLimit: nil,
                 quotaUnit: nil,
                 reportedAt: Self.reportedAt(from: driving),
+                producerLastSeenAt: CompanionDateFormatter.date(from: driving.producerLastSeenAt),
+                producerStatus: driving.producerStatus,
                 normalizedWindowKey: cadenceToken.lowercased(),
                 producerInstanceId: driving.producerInstanceId
             )
