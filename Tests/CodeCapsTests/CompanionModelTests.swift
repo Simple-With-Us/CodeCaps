@@ -642,6 +642,26 @@ final class CompanionModelTests: XCTestCase {
         )
     }
 
+    /// The phone's freshness basis can only count a producer sighting if
+    /// the sighting survives the wire decode and lands on the window item:
+    /// before Dec 20, 2026 the companion dropped `producerLastSeenAt` /
+    /// `producerStatus` at decode, so a live producer's rows read stale.
+    func testThePhoneDecodesProducerLivenessFromTheWire() throws {
+        let source = try readCompanionModelSource()
+        XCTAssertTrue(
+            source.contains("let producerLastSeenAt: String?"),
+            "the wire window must decode the producer's last sighting"
+        )
+        XCTAssertTrue(
+            source.contains("producerLastSeenAt: CompanionDateFormatter.date(from: w.producerLastSeenAt)"),
+            "the sighting must be carried onto the window item the rows render from"
+        )
+        XCTAssertTrue(
+            source.contains("producerReportsNoUsage(now: now)"),
+            "a recent no-usage sighting must read as current, mirroring the Mac"
+        )
+    }
+
     /// The marker on the phone's bar is drawn for the same period the Mac's
     /// caption names, so the phone cannot keep its own copy of the words that
     /// name a period.
