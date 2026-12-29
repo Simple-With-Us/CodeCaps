@@ -37,13 +37,7 @@ public struct LocalQuotaReader: Sendable {
     private let fetchJSON: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
     private let runAntigravity: @Sendable () async throws -> Data
     private let readClaudeCredential: @Sendable () async -> ClaudeCredentialAccess
-    private let renewClaudeLogin: @Sendable (ClaudeCredentialRenewer.RotationObserver?) async -> Void
-
-    // This receipt belongs only to the task that performed the direct renewal.
-    private actor VerifiedKeychainRotation {
-        private(set) var accessToken: String?
-        func record(_ token: String) { accessToken = token }
-    }
+    private let renewClaudeLogin: @Sendable () async -> Void
     private let renewalThrottle: ClaudeRenewalThrottle
     private let antigravityCoordinator: AntigravityRunCoordinator
     private let claudeKeychainTimeout: TimeInterval
@@ -57,10 +51,6 @@ public struct LocalQuotaReader: Sendable {
     private static let requestTimeout: TimeInterval = 15
     private static let processTimeout: TimeInterval = 30
     private static let claudeRenewTimeout: TimeInterval = 45
-    /// A stored login inside its last hour is renewed before the read that
-    /// found it, not after it expires — see the proactive block in
-    /// `readClaude()`.
-    private static let claudeProactiveRenewalMargin: TimeInterval = 60 * 60
 
     /// `homeDirectory`, `now`, and the transport/process closures are
     /// injectable solely for offline tests.  Production uses the current home
@@ -85,10 +75,10 @@ public struct LocalQuotaReader: Sendable {
         else if self.homeDirectory == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL {
             self.readClaudeCredential = { await ClaudeCredentialSource.access() }
         } else { self.readClaudeCredential = { .missing } }
-        if let renewClaudeLogin { self.renewClaudeLogin = { _ in await renewClaudeLogin() } }
+        if let renewClaudeLogin { self.renewClaudeLogin = renewClaudeLogin }
         else if self.homeDirectory == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL {
-            self.renewClaudeLogin = Self.makeClaudeRenewer(homeDirectory: self.homeDirectory)
-        } else { self.renewClaudeLogin = { _ in } }
+            self.renewClaudeLogin = Self.makeClaudeCodeRenewalRun(homeDirectory: self.homeDirectory)
+        } else { self.renewClaudeLogin = {} }
         self.renewalThrottle = renewalThrottle
         // An injected runner belongs to an offline test, which must never see
         // process-wide state; production shares one coordinator so concurrent
@@ -100,13 +90,9 @@ public struct LocalQuotaReader: Sendable {
     }
 
     /// Reads all configured local sources concurrently.  This method never
-    /// posts telemetry, and it renews exactly one credential: Claude Code's.
-    /// When the saved login is expired but renewable, the renewal runs the
-    /// OAuth refresh grant itself and writes the refreshed record back to
-    /// the store it came from (see `ClaudeCredentialRenewer`); when that
-    /// cannot run, it asks Claude Code to recover its own login instead.
-    /// A login inside its last hour is renewed the same way before the
-    /// read, so the store almost never holds an expired token.
+    /// posts telemetry, and it never renews or writes a login itself.  When
+    /// Claude Code's saved login has expired or is rejected, it asks Claude
+    /// Code to renew it (see `makeClaudeCodeRenewalRun`).
     /// The Antigravity handoff runs
     /// only the npm `antigravity-usage` reader backed by its own saved login - a
     /// silent HTTPS token refresh - and never a sign-in-capable CLI; without that
@@ -167,13 +153,13 @@ public struct LocalQuotaReader: Sendable {
             renewable = ClaudeOAuthParser.isRenewable(in: file, now: now())
                 || ClaudeOAuthParser.isRenewable(in: keychainRoot, now: now())
             // A failed credential read does not prove Claude Code is signed out.
-            // Renew the saved login — the direct grant first, Claude Code's
-            // own quota-only command when the grant cannot run — even when
-            // CodeCaps cannot see a refresh token, then reread the result.
+            // Ask Claude Code to renew its own login, through its quota-only
+            // command, even when CodeCaps cannot see a refresh token, then
+            // reread the result.
             // The existing throttle bounds repeated attempts and shares a run.
             try Task.checkCancellation()
             if candidate == nil {
-                let renewed = await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) })
+                let renewed = await renewalThrottle.perform(now: now(), action: renewClaudeLogin)
                 if renewed {
                     ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
                     file = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
@@ -189,42 +175,10 @@ public struct LocalQuotaReader: Sendable {
                 }
             }
         }
-        guard var oauth = candidate, var token = firstString(oauth, ["accessToken", "access_token"]) else {
+        guard let oauth = candidate, let token = firstString(oauth, ["accessToken", "access_token"]) else {
             let state = ClaudeLoginState.resolve(hasUsableCredential: false, access: access, renewable: renewable)
             return ProviderRead(provider: provider, windows: [], issue: state.issue,
                                 needsConsent: state.needsConsent)
-        }
-
-        // Proactive renewal:  a login that is still valid but inside its
-        // last hour is renewed now, while the old access token still works,
-        // instead of after it expires.  The grant itself is unchanged —
-        // the renewer stays the only fleet code that performs one, and it
-        // re-reads the store fresh and writes back to the store the login
-        // came from; only the timing moves.  After a grant the stored
-        // expiry jumps hours ahead, so this gate cannot fire again within
-        // the same token's life, and the shared throttle bounds retries
-        // when a grant fails.  The point is that the store almost never
-        // holds an expired token:  every other reader of this login (the
-        // usage collector, a fresh Claude Code start, the remote-control
-        // daemon on its capped restart) loads a live token instead of
-        // finding an expired one it might be tempted to grant from.
-        if ClaudeOAuthParser.renewalDue(in: oauth, now: now(), within: Self.claudeProactiveRenewalMargin) {
-            let renewed = await renewalThrottle.perform(now: now(), action: { await renewClaudeLogin(nil) })
-            if renewed {
-                ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
-                let renewedFile = (try? readJSONObject(relativePath: ".claude/.credentials.json")) ?? [:]
-                let renewedAccess = await ClaudeCredentialSource.boundedAccess(timeout: claudeKeychainTimeout) { await readClaudeCredential() }
-                let renewedRoot = credentialRoot(renewedAccess)
-                if let fresh = ClaudeOAuthParser.validOAuth(in: renewedFile, now: now())
-                    ?? ClaudeOAuthParser.validOAuth(in: renewedRoot, now: now()),
-                   let freshToken = firstString(fresh, ["accessToken", "access_token"]),
-                   freshToken != token {
-                    oauth = fresh
-                    token = freshToken
-                    file = renewedFile
-                    access = renewedAccess
-                }
-            }
         }
 
         // Capture the selected store before the rejected file token can expire.
@@ -239,26 +193,14 @@ public struct LocalQuotaReader: Sendable {
             payload = try await requestJSON(request)
         } catch LocalReaderError.reauth {
             // A usage 401 or 403 is never the generic "sign in again" sentence.
-            // Invalidate remembered bytes and renew the login — the direct
-            // grant first, Claude Code's own run as fallback — without
-            // requiring CodeCaps to see a refresh token first.
+            // Invalidate remembered bytes and ask Claude Code to renew its own
+            // login, without requiring CodeCaps to see a refresh token first.
             // A rejected readable token is not a Keychain consent failure.
             ClaudeCredentialSource.invalidateRememberedCredentialFreshness()
             var recoveryFile = file
             var recoveryAccess = access
             try Task.checkCancellation()
-            let fileGrant = selectedFromFile ? firstString(oauth, ["refreshToken", "refresh_token"]) : nil
-            let rotation = VerifiedKeychainRotation()
-            let renewed = await renewalThrottle.perform(now: now(), action: {
-                await renewClaudeLogin { store, previousGrant, data in
-                    guard case .keychain = store, let fileGrant, previousGrant == fileGrant,
-                          let root = ClaudeOAuthParser.parse(data),
-                          let verified = ClaudeOAuthParser.validOAuth(in: root, now: now()),
-                          let accessToken = verified["accessToken"] as? String ?? verified["access_token"] as? String
-                    else { return }
-                    await rotation.record(accessToken)
-                }
-            })
+            let renewed = await renewalThrottle.perform(now: now(), action: renewClaudeLogin)
             if renewed { ClaudeCredentialSource.invalidateRememberedCredentialFreshness() }
             // The throttle limits renewal, not use of an already available
             // credential for the same account. Reread the stores only once.
@@ -269,7 +211,6 @@ public struct LocalQuotaReader: Sendable {
             let updatedFile = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()).flatMap {
                 firstString($0, ["accessToken", "access_token"]) == token ? nil : $0
             }
-            let verifiedKeychainToken = await rotation.accessToken
             let updatedKeychain = ClaudeOAuthParser.validOAuth(in: credentialRoot(recoveryAccess), now: now()).flatMap {
                 candidate -> [String: Any]? in
                 guard firstString(candidate, ["accessToken", "access_token"]) != token else { return nil }
@@ -283,10 +224,6 @@ public struct LocalQuotaReader: Sendable {
                     return account == alternateAccount ? candidate : nil
                 }
                 let grantKeys = ["refreshToken", "refresh_token"]
-                if let verifiedKeychainToken,
-                   verifiedKeychainToken == firstString(candidate, ["accessToken", "access_token"]) {
-                    return candidate
-                }
                 guard let grant = firstString(oauth, grantKeys),
                       grant == firstString(candidate, grantKeys) else { return nil }
                 return candidate
@@ -312,10 +249,9 @@ public struct LocalQuotaReader: Sendable {
             let recoveryRoot = credentialRoot(recoveryAccess)
             let readableLogin = ClaudeOAuthParser.validOAuth(in: recoveryFile, now: now()) != nil
                 || ClaudeOAuthParser.validOAuth(in: recoveryRoot, now: now()) != nil
-            // The rejected token was not replaced by anything the renewal
-            // verified, so let the next tick try again soon instead of
-            // waiting out the full interval.
-            if renewed, await rotation.accessToken == nil { renewalThrottle.noteFailure(now: now()) }
+            // The rejected token was not replaced by a usable one, so let the
+            // next tick try again soon instead of waiting out the full interval.
+            if renewed { renewalThrottle.noteFailure(now: now()) }
             let state = ClaudeLoginState.resolve(
                 hasUsableCredential: false,
                 access: readableLogin ? .missing : recoveryAccess,
@@ -1248,26 +1184,14 @@ private extension LocalQuotaReader {
         }
     }
 
-    /// Renews Claude Code's expired login.  The direct OAuth refresh grant
-    /// runs first (`ClaudeCredentialRenewer`): it is the renewal Claude Code
-    /// itself performs, and unlike a Claude Code run it needs no session to
-    /// start.  The Claude Code run below remains as the fallback for the
-    /// cases the grant cannot cover — no refresh token readable, a refused
-    /// grant, no network — where asking Claude Code to recover its own
-    /// login is still better than reporting idle.
-    static func makeClaudeRenewer(homeDirectory: URL) -> @Sendable (ClaudeCredentialRenewer.RotationObserver?) async -> Void {
-        let direct = ClaudeCredentialRenewer.live(homeDirectory: homeDirectory)
-        let claudeCodeRun = makeClaudeCodeRenewalRun(homeDirectory: homeDirectory)
-        return { observer in
-            if await direct.refresh(observeRotation: observer) { return }
-            await claudeCodeRun()
-        }
-    }
-
-    /// Asks Claude Code to renew its own expired login.  `/usage` costs no
-    /// model tokens and no quota, but starting a session makes Claude Code
-    /// refresh and rewrite its own saved login.  Output is discarded unread,
-    /// and a missing binary or any failure quietly does nothing.
+    /// Asks Claude Code to renew its own expired login.  This is the only
+    /// renewal CodeCaps starts:  it never runs the OAuth refresh grant and
+    /// never writes the saved login.  `/usage` costs no model tokens and no
+    /// quota, but starting a session makes Claude Code refresh and rewrite
+    /// its own login.  The run is given `USER`, the account name of the
+    /// user's Keychain item; without it Claude Code may look under a
+    /// different account.  Output is discarded unread, and a missing binary
+    /// or any failure quietly does nothing.
     static func makeClaudeCodeRenewalRun(homeDirectory: URL) -> @Sendable () async -> Void {
         let candidates = [
             homeDirectory.appendingPathComponent(".local/bin/claude").path,
@@ -1280,7 +1204,8 @@ private extension LocalQuotaReader {
                 path: path,
                 arguments: ["-p", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config",
                             "--no-session-persistence", "--output-format", "json", "/usage"],
-                home: homeDirectory, timeout: claudeRenewTimeout, maxBytes: maxProcessOutputBytes)
+                home: homeDirectory, timeout: claudeRenewTimeout, maxBytes: maxProcessOutputBytes,
+                environment: ["USER": NSUserName()])
         }
     }
 
