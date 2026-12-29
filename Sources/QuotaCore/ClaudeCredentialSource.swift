@@ -86,9 +86,15 @@ struct SecurityCommand: Sendable {
     var executable: String
     var arguments: [String]
 
-    static let findClaudeLogin = SecurityCommand(
-        executable: "/usr/bin/security",
-        arguments: ["find-generic-password", "-s", ClaudeCredentialSource.service, "-w"])
+    /// The read of Claude Code's saved login.  `account` names whose item it
+    /// is: the Keychain can hold more than one item for this service, and
+    /// without `-a` `security` returns whichever it finds first.
+    static func findClaudeLogin(account: String?) -> SecurityCommand {
+        var arguments = ["find-generic-password", "-s", ClaudeCredentialSource.service]
+        if let account { arguments += ["-a", account] }
+        arguments.append("-w")
+        return SecurityCommand(executable: "/usr/bin/security", arguments: arguments)
+    }
 }
 
 /// What the attributes-only lookup found.  It never asks for the secret.
@@ -115,18 +121,24 @@ struct ClaudeKeychainProbe: Sendable {
 
     static let live = ClaudeKeychainProbe(
         readViaSecurityCLI: { deadline, shouldStop in
-            ClaudeCredentialSource.runSecurityCLI(deadline: deadline, shouldStop: shouldStop)
+            // Both lookups share the one deadline.
+            let end = ProcessInfo.processInfo.systemUptime + deadline
+            return ClaudeCredentialSource.readClaudeLogin(account: NSUserName()) { command in
+                ClaudeCredentialSource.runSecurityCLI(
+                    deadline: max(0, end - ProcessInfo.processInfo.systemUptime),
+                    command: command, shouldStop: shouldStop)
+            }
         },
         lookUpItem: { ClaudeCredentialSource.lookUpItemAttributes() })
 }
 
-/// Reads Claude Code's own saved login, and performs exactly one write:
-/// handing a renewed copy of that same login back after a refresh grant
-/// (`updateSavedLogin`).  The grant rotates the refresh token, so a renewal
-/// that is not written back would strand the saved login holding a dead
-/// refresh token.  The write goes through the same `/usr/bin/security`
-/// channel as the silent read, never re-ACLs the item, and never deletes
-/// it.  Nothing else here writes or mutates the login.
+/// Reads Claude Code's own saved login and never writes it.  CodeCaps used to
+/// run the OAuth refresh grant itself and store the result through the
+/// `security` tool's password prompt, which keeps only the first 128 bytes
+/// and still exits 0:  each renewal rotated the refresh token and then
+/// destroyed the saved login (CC-263).  Claude Code alone renews its login
+/// (see `LocalQuotaReader.makeClaudeCodeRenewalRun`).  Nothing here writes,
+/// re-ACLs or deletes the item.
 public enum ClaudeCredentialSource {
     static let service = "Claude Code-credentials"
 
@@ -211,7 +223,8 @@ public enum ClaudeCredentialSource {
     /// One read that lets macOS show its own authorization panel, reached from
     /// Allow Access To Claude Code.
     ///
-    /// It runs `security find-generic-password` once.  The refresh loop also
+    /// It runs `security find-generic-password` for the user's own item, and
+    /// again with no account only when there is none.  The refresh loop also
     /// runs that command now (`resolveSilently`), but only as a last resort
     /// for a launch that has no remembered grant; this button is the one that
     /// exists to be pressed on a fresh install, and it is the only path that
@@ -419,11 +432,18 @@ public enum ClaudeCredentialSource {
     /// The existence check.  An attributes-only query reads the item's
     /// metadata, which needs no entry on its access list, so it answers "is
     /// there a Claude Code login here at all" without touching the secret.
+    /// The user's own item is asked for first, as the read does.
     static func lookUpItemAttributes() -> ClaudeItemPresence {
+        let own = itemPresence(account: NSUserName())
+        guard own == .absent else { return own }
+        return itemPresence(account: nil)
+    }
+
+    private static func itemPresence(account: String?) -> ClaudeItemPresence {
         let context = LAContext()
         context.interactionNotAllowed = true
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(attributesQuery(context: context) as CFDictionary, &result)
+        let status = SecItemCopyMatching(attributesQuery(context: context, account: account) as CFDictionary, &result)
         // Status codes only, at notice level so they persist in the log store.
         // Nothing here ever logs the credential.
         log.notice("claude keychain silent attributes status \(status, privacy: .public)")
@@ -439,9 +459,9 @@ public enum ClaudeCredentialSource {
     /// `kSecReturnRef` or `kSecReturnPersistentRef`, any of which would make
     /// the refresh loop request the secret again.  The interaction flags are
     /// belt and braces for the locked-Keychain panel; they are not what keeps
-    /// this query silent (see `resolveSilently`).
-    static func attributesQuery(context: LAContext) -> [String: Any] {
-        [
+    /// this query silent (see `resolveSilently`).  A nil `account` matches any.
+    static func attributesQuery(context: LAContext, account: String?) -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecReturnAttributes as String: true,
@@ -449,6 +469,19 @@ public enum ClaudeCredentialSource {
             kSecUseAuthenticationContext as String: context,
             kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail,
         ]
+        if let account { query[kSecAttrAccount as String] = account }
+        return query
+    }
+
+    /// Reads `account`'s own login item.  The lookup that names no account
+    /// runs only when that item does not exist, so another account's item can
+    /// never stand in for the user's login.  A refused, slow or failed read of
+    /// the user's item is that item's answer.
+    static func readClaudeLogin(account: String,
+                                run: (SecurityCommand) -> SecurityCLIOutcome) -> SecurityCLIOutcome {
+        let own = run(.findClaudeLogin(account: account))
+        guard own == .notFound else { return own }
+        return run(.findClaudeLogin(account: nil))
     }
 
     /// One bounded `security find-generic-password -w` run.  The child is
@@ -457,12 +490,12 @@ public enum ClaudeCredentialSource {
     /// is capped, the child is killed at the deadline or as soon as
     /// `shouldStop` turns true, and it is never waited on without a bound.
     /// `command` is overridable only so a test can run a controllable child;
-    /// production always runs `.findClaudeLogin`.
+    /// production passes `.findClaudeLogin(account:)`.
     ///
     /// Every `.failed` return logs why, as status codes only, so a failure
     /// that never goes away can be told apart from a Mac that is merely slow.
     static func runSecurityCLI(deadline seconds: TimeInterval,
-                               command: SecurityCommand = .findClaudeLogin,
+                               command: SecurityCommand,
                                shouldStop: @Sendable () -> Bool) -> SecurityCLIOutcome {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: command.executable)
@@ -526,111 +559,6 @@ public enum ClaudeCredentialSource {
         }
         guard let decoded = decodeOutput(data) else { return failed("empty output") }
         return .found(decoded)
-    }
-
-    /// The account attribute of Claude Code's saved login item — metadata
-    /// only, read with the same attributes-only query as the existence
-    /// check, so it never asks for the secret.  The renewal write-back
-    /// needs it because a generic-password item is identified by service
-    /// AND account: writing without the account Claude Code used would
-    /// create a second item instead of updating its login.
-    static func savedLoginAccount() -> String? {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(attributesQuery(context: context) as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        let items: [[String: Any]]
-        if let array = result as? [[String: Any]] {
-            items = array
-        } else if let single = result as? [String: Any] {
-            items = [single]
-        } else {
-            return nil
-        }
-        // Every match must name the SAME account.  Duplicate items that
-        // disagree make the write target ambiguous — updating the wrong
-        // one would strand the live login on a dead refresh token — so an
-        // ambiguous lookup refuses the write-back instead of guessing.
-        var found: String?
-        for item in items {
-            guard let account = item[kSecAttrAccount as String] as? String, !account.isEmpty else { continue }
-            if let existing = found, existing != account { return nil }
-            found = account
-        }
-        return found
-    }
-
-    /// Writes a renewed copy of Claude Code's saved login back into its
-    /// Keychain item.  This is the one write this type performs, and it is
-    /// a renewal, not an edit: the payload is the record that was read from
-    /// this item with only its token fields advanced by Anthropic's refresh
-    /// grant (see `ClaudeCredentialRenewer`).
-    ///
-    /// The write runs `/usr/bin/security add-generic-password -U`, the same
-    /// tool the silent read uses, judged by securityd under the same
-    /// `apple-tool:` partition the item allows, so after the owner's
-    /// one-time Always Allow it lands without a panel.  The payload is fed
-    /// to the child's stdin — `security` prompts there when `-w` carries no
-    /// argument — and never travels in the argument list, where any local
-    /// process could read it while the child runs.  The child is bounded
-    /// and killed at its deadline like the read child, its output goes
-    /// nowhere, and only the exit status is reported.  Callers verify the
-    /// write the way they verify everything here: by reading the item again.
-    public static func updateSavedLogin(_ data: Data) async -> Bool {
-        guard data.count <= maxCredentialBytes, !data.contains(0x0A),
-              let account = savedLoginAccount() else { return false }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let gate = KeychainReadGate(continuation)
-            DispatchQueue.global(qos: .utility).async {
-                gate.finish(runSecurityUpdate(account: account, payload: data,
-                                              deadline: cliAttemptDeadline,
-                                              shouldStop: { gate.isFinished }))
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + accessTimeout) {
-                if gate.finish(false) {
-                    log.notice("claude keychain renewal write gave up after its bounded wait")
-                }
-            }
-        }
-    }
-
-    /// One bounded `security add-generic-password -U` run.  `-U` updates
-    /// the existing item in place; the item's access list is untouched.
-    /// The payload is written to the child's stdin twice — the prompt asks
-    /// for the new value and then its confirmation — followed by closing
-    /// the pipe, so the child never waits on input past what it was fed.
-    static func runSecurityUpdate(account: String,
-                                  payload: Data,
-                                  deadline seconds: TimeInterval,
-                                  shouldStop: @Sendable () -> Bool) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-        process.arguments = ["add-generic-password", "-s", service, "-a", account, "-U", "-w"]
-        process.environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        let input = Pipe()
-        process.standardInput = input
-        do {
-            try process.run()
-        } catch {
-            return false
-        }
-        var feed = payload
-        feed.append(0x0A)
-        feed.append(payload)
-        feed.append(0x0A)
-        let writer = input.fileHandleForWriting
-        try? writer.write(contentsOf: feed)
-        try? writer.close()
-        defer { stop(process) }
-        let deadline = ProcessInfo.processInfo.systemUptime + seconds
-        while process.isRunning {
-            if shouldStop() || ProcessInfo.processInfo.systemUptime >= deadline { return false }
-            usleep(5_000)
-        }
-        return process.terminationReason == .exit && process.terminationStatus == 0
     }
 
     /// `.failed`, with the reason in the log.  Reasons are status codes and
