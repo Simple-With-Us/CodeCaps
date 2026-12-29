@@ -1184,6 +1184,9 @@ private extension LocalQuotaReader {
         }
     }
 
+}
+
+extension LocalQuotaReader {
     /// Asks Claude Code to renew its own expired login.  This is the only
     /// renewal CodeCaps starts:  it never runs the OAuth refresh grant and
     /// never writes the saved login.  `/usage` costs no model tokens and no
@@ -1209,9 +1212,6 @@ private extension LocalQuotaReader {
         }
     }
 
-}
-
-extension LocalQuotaReader {
     /// Reads only the head of a candidate `antigravity-usage` executable to
     /// decide what spawning it can do.  The retired CC-234 bridge forwards to
     /// the `agy` CLI, which drops into an interactive sign-in - opening the
