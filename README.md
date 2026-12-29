@@ -77,7 +77,7 @@ Each reset alarms once.  The state behind it is saved on every refresh, so a res
 
 | Provider | What Is Read | Where From |
 |---|---|---|
-| Claude | Quota windows (5h, weekly) | `~/.claude/.credentials.json`, or the `Claude Code-credentials` Keychain item |
+| Claude | Quota windows (5h, weekly) | `~/.claude/.credentials.json`, or the `Claude Code-credentials` Keychain item for your macOS account |
 | Codex | Rate-limit windows | `~/.codex/auth.json` |
 | Antigravity / Gemini | Pooled Gemini and Third-Party quota, two rows (above) | The `antigravity-usage` CLI, plus an RPC to Antigravity's own language server |
 | Cursor | Included-plan usage | Cursor.app's local session database (`state.vscdb`) |
@@ -90,7 +90,7 @@ Each reset alarms once.  The state behind it is saved on every refresh, so a res
 
 None of the above ever asks for a typed credential — every reader reuses a session or file the CLI already created.
 
-CodeCaps reads Claude Code's saved login through macOS's own `security` tool, so a fresh install needs no setup and never raises a Keychain panel of its own.  The **Allow Access To Claude Code** button on the Claude row (Dashboard window → Sources & Fleet) appears only if macOS explicitly refuses that read; press it and choose **Always Allow** in the panel macOS puts up.  On a heavily loaded Mac the Claude row may briefly read "temporarily unavailable" and recover on the next refresh.  CodeCaps only ever reads Claude Code's saved login: it never writes to, re-permissions, or removes it.
+CodeCaps reads Claude Code's saved login through macOS's own `security` tool, so a fresh install needs no setup and never raises a Keychain panel of its own.  The **Allow Access To Claude Code** button on the Claude row (Dashboard window → Sources & Fleet) appears only if macOS explicitly refuses that read; press it and choose **Always Allow** in the panel macOS puts up.  On a heavily loaded Mac the Claude row may briefly read "temporarily unavailable" and recover on the next refresh.  It reads the Keychain item for your macOS account, and looks for one under any account only when yours does not exist.  CodeCaps only ever reads Claude Code's saved login: it never renews, writes to, re-permissions, or removes it.  When that login has expired, CodeCaps asks Claude Code to renew it by running its quota-only `/usage` command.
 
 ## Fleet Push And Pull
 

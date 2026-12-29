@@ -718,9 +718,12 @@ final class ClaudeConsentTests: XCTestCase {
     }
 
     func testProductionCommandIsTheSecurityToolReadingOnlyClaudesItem() {
-        let command = SecurityCommand.findClaudeLogin
+        let command = SecurityCommand.findClaudeLogin(account: "someone")
         XCTAssertEqual(command.executable, "/usr/bin/security")
-        XCTAssertEqual(command.arguments, ["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+        XCTAssertEqual(command.arguments,
+                       ["find-generic-password", "-s", "Claude Code-credentials", "-a", "someone", "-w"])
+        XCTAssertEqual(SecurityCommand.findClaudeLogin(account: nil).arguments,
+                       ["find-generic-password", "-s", "Claude Code-credentials", "-w"])
     }
 
     func testChildExitStatusesBecomeOutcomes() {
@@ -832,7 +835,7 @@ final class ClaudeConsentTests: XCTestCase {
     // MARK: - The existence check asks for attributes only
 
     func testExistenceQueryNeverRequestsTheSecret() {
-        let query = ClaudeCredentialSource.attributesQuery(context: LAContext())
+        let query = ClaudeCredentialSource.attributesQuery(context: LAContext(), account: "someone")
         for forbidden in [kSecReturnData, kSecReturnRef, kSecReturnPersistentRef] {
             XCTAssertNil(query[forbidden as String], "\(forbidden) would make the refresh loop request the secret")
         }
@@ -842,6 +845,9 @@ final class ClaudeConsentTests: XCTestCase {
         XCTAssertEqual(query[kSecUseAuthenticationUI as String] as? String,
                        kSecUseAuthenticationUIFail as String)
         XCTAssertNotNil(query[kSecUseAuthenticationContext as String])
+        XCTAssertEqual(query[kSecAttrAccount as String] as? String, "someone")
+        let anyAccount = ClaudeCredentialSource.attributesQuery(context: LAContext(), account: nil)
+        XCTAssertNil(anyAccount[kSecAttrAccount as String])
     }
 
     // MARK: - Allow Access is the only security read
