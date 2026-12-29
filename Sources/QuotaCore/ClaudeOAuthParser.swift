@@ -56,37 +56,6 @@ public enum ClaudeOAuthParser {
         return true
     }
 
-    /// Whether a login should be renewed ahead of its expiry:  it carries
-    /// an access token and a refresh token, its access expiry falls within
-    /// `margin` of `now` (or has already passed), and its refresh expiry,
-    /// when the record carries one, is still ahead.  Renewing inside the
-    /// margin keeps the stored login valid at every moment another reader
-    /// loads it, and the grant runs while the old access token still
-    /// works; after a grant the expiry moves hours ahead, so this gate
-    /// fires at most once per token lifetime.
-    public static func renewalDue(in root: [String: Any], now: Date, within margin: TimeInterval) -> Bool {
-        let value = oauthRecord(in: root)
-        guard firstString(value, ["accessToken", "access_token"]) != nil,
-              firstString(value, ["refreshToken", "refresh_token"]) != nil,
-              let expiry = firstTimestamp(value, ["expiresAt", "expires_at"]),
-              let date = parseDate(expiry) else { return false }
-        guard date <= now.addingTimeInterval(margin) else { return false }
-        if let refreshExpiry = firstTimestamp(value, ["refreshTokenExpiresAt", "refresh_token_expires_at"]),
-           let refreshDate = parseDate(refreshExpiry), refreshDate <= now { return false }
-        return true
-    }
-
-    /// The resolved OAuth record for a credentials root, under the
-    /// mixed-record policy documented at `oauthRecord(in:)`.  This is the
-    /// one resolution every consumer uses — the read path through the
-    /// eligibility checks above, the credential renewer through this
-    /// accessor — so no consumer resolves the two shapes its own way.
-    /// The result is empty when no record is usable: no access token
-    /// anywhere, or two complete records whose access tokens conflict.
-    public static func resolvedRecord(in root: [String: Any]) -> [String: Any] {
-        oauthRecord(in: root)
-    }
-
     /// Which shape the stored record in `root` takes.  Value-free by
     /// construction — the result names a shape and nothing else — so the
     /// read path can log it at the read boundary and a shape mismatch is
@@ -139,8 +108,8 @@ public enum ClaudeOAuthParser {
 
     /// The one OAuth record in `root`, under the mixed-record policy every
     /// consumer of the stored credential shares — this parser for the read
-    /// path, `ClaudeOAuthRefresh` for renewal, and the Usage-Monitor
-    /// collector (UM-1705), which enforces the same rules:
+    /// path, and the Usage-Monitor collector (UM-1705), which enforces the
+    /// same rules:
     ///
     /// - Each side's access token is resolved independently: the record
     ///   nested under `claudeAiOauth`, and the record the root itself
