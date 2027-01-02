@@ -104,6 +104,25 @@ final class ClaudeConsentTests: XCTestCase {
         XCTAssertFalse(result.consentNeeded.contains("anthropic"))
     }
 
+    func testKeychainItemWithoutALoginAsksToSignInDespiteARenewableFile() async throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent(".claude", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Self.expiredRenewable.write(to: directory.appendingPathComponent(".credentials.json"))
+        // An item with no OAuth record, and one cut short mid-value.
+        for item in [#"{"mcpOAuth":{}}"#, #"{"claudeAiOauth":{"accessTo"#] {
+            let reader = LocalQuotaReader(homeDirectory: home,
+                                          runAntigravity: { Data("{}".utf8) },
+                                          readClaudeCredential: { .authorized(Data(item.utf8)) },
+                                          renewClaudeLogin: {},
+                                          renewalThrottle: ClaudeRenewalThrottle())
+            let result = await reader.read()
+            XCTAssertEqual(result.issues["anthropic"], ClaudeLoginState.signedOut.issue)
+            XCTAssertFalse(result.consentNeeded.contains("anthropic"))
+        }
+    }
+
     func testAuthorizedItemReadsQuotaAndAsksForNoConsent() async throws {
         let home = try makeHome()
         defer { try? FileManager.default.removeItem(at: home) }

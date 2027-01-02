@@ -176,7 +176,8 @@ public struct LocalQuotaReader: Sendable {
             }
         }
         guard let oauth = candidate, let token = firstString(oauth, ["accessToken", "access_token"]) else {
-            let state = ClaudeLoginState.resolve(hasUsableCredential: false, access: access, renewable: renewable)
+            let state = ClaudeLoginState.resolve(hasUsableCredential: false, access: access,
+                                                 renewable: renewable && !keychainHoldsNoLogin(access))
             return ProviderRead(provider: provider, windows: [], issue: state.issue,
                                 needsConsent: state.needsConsent)
         }
@@ -255,8 +256,9 @@ public struct LocalQuotaReader: Sendable {
             let state = ClaudeLoginState.resolve(
                 hasUsableCredential: false,
                 access: readableLogin ? .missing : recoveryAccess,
-                renewable: ClaudeOAuthParser.canRenewAfterUsageRejection(in: recoveryFile, now: now())
-                    || ClaudeOAuthParser.canRenewAfterUsageRejection(in: recoveryRoot, now: now()))
+                renewable: !keychainHoldsNoLogin(recoveryAccess)
+                    && (ClaudeOAuthParser.canRenewAfterUsageRejection(in: recoveryFile, now: now())
+                        || ClaudeOAuthParser.canRenewAfterUsageRejection(in: recoveryRoot, now: now())))
             return ProviderRead(provider: provider, windows: [], issue: state.issue,
                                 needsConsent: state.needsConsent)
         }
@@ -298,6 +300,15 @@ public struct LocalQuotaReader: Sendable {
                 gate.finish(fallback)
             }
         }
+    }
+
+    /// True when the Keychain item was read and holds no login.  Claude Code
+    /// in a desktop session then reports signed out, even with a refresh token
+    /// still in its credentials file, so that file must not make the row say
+    /// the login will renew by itself.
+    private func keychainHoldsNoLogin(_ access: ClaudeCredentialAccess) -> Bool {
+        guard case .authorized = access else { return false }
+        return ClaudeOAuthParser.recordShape(in: credentialRoot(access)) == .absent
     }
 
     /// The decoded Keychain record, or an empty dictionary when it is absent,
